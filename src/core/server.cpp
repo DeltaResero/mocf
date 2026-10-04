@@ -426,17 +426,12 @@ void server_loop(void)
 {
   logit("MOC engine started, pid: %d", getpid());
 
-  log_circular_start();
-
   std::unique_lock<std::mutex> lock(quit_mtx);
   while (!server_quit.load())
   {
     quit_cond.wait_for(lock, std::chrono::seconds(1));
   }
   lock.unlock();
-
-  log_circular_log();
-  log_circular_stop();
 
   server_shutdown();
 }

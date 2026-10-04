@@ -1512,8 +1512,6 @@ public:
     ~UserInterface() = default;
 
     void loop() {
-        log_circular_start();
-
         while (want_quit_flag == NO_QUIT) {
             fd_set fds;
             int ret;
@@ -1574,9 +1572,6 @@ public:
              * both of those already send EV_MIXER_CHANGE. */
             if (want_quit_flag == NO_QUIT) update_mixer_value();
         }
-
-        log_circular_log();
-        log_circular_stop();
     }
 
     void end() {
