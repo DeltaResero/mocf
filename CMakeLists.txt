@@ -30,6 +30,10 @@ set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${CMAKE_SOURCE_DIR}/cmake")
 
+# Warn when a std::string goes to a printf-style function without c_str().
+add_compile_options(
+  $<$<COMPILE_LANG_AND_ID:CXX,GNU>:-Wconditionally-supported>)
+
 # Large File Support & Config Header Guard & GNU Extensions
 add_compile_definitions(_FILE_OFFSET_BITS=64)
 add_compile_definitions(HAVE_CONFIG_H)
