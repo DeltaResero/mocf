@@ -208,14 +208,17 @@ static void start_moc(const struct parameters *params, const std::vector<std::st
     engine_stopper stopper{server_thread};
 
     init_interface(eq, args);
+    log_circular_start();
     interface_loop();
     interface_end();
   }
 
   engine_event_queue_free(eq);
 
-  /* Closed here rather than by either thread, so that whichever of them
-   * finishes second still has somewhere to write. */
+  /* Written out and closed here rather than by either thread, so that
+   * whichever of them finishes second still has somewhere to write. */
+  log_circular_log();
+  log_circular_stop();
   log_close();
 }
 
