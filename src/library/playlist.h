@@ -102,12 +102,7 @@
     int total_time       = 0;
     int items_with_time  = 0;
 
-    struct StrCollCompare {
-      bool operator()(const std::string& a, const std::string& b) const {
-        return strcoll(a.c_str(), b.c_str()) < 0;
-      }
-    };
-    std::map<std::string, int, StrCollCompare> search_tree;
+    std::map<std::string, int> search_tree;
 
     plist();
     ~plist() = default;

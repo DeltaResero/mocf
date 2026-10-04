@@ -217,32 +217,22 @@ void plist_clear(struct plist *plist)
 /* Sort the playlist by file names. */
 void plist_sort_fname(struct plist *plist)
 {
-  int n;
+  std::erase_if(plist->items,
+                [](const plist_item &item) { return item.deleted; });
+  std::sort(plist->items.begin(), plist->items.end(),
+            [](const plist_item &a, const plist_item &b)
+            {
+              int rc = strcoll(a.file.c_str(), b.file.c_str());
+              return rc != 0 ? rc < 0 : a.file < b.file;
+            });
 
-  if (plist_count(plist) == 0)
-  {
-    return;
-  }
-
-  std::vector<plist_item> sorted;
-  sorted.reserve(plist_count(plist));
-
-  for (const auto& pair : plist->search_tree)
-  {
-    if (!plist_deleted(plist, pair.second))
-    {
-      sorted.push_back(std::move(plist->items[pair.second]));
-    }
-  }
-
-  n = static_cast<int>(sorted.size());
+  plist->not_deleted = static_cast<int>(plist->items.size());
   plist->search_tree.clear();
   plist->total_time = 0;
   plist->items_with_time = 0;
 
-  for (int i = 0; i < n; i++)
+  for (int i = 0; i < plist->not_deleted; i++)
   {
-    plist->items[i] = std::move(sorted[i]);
     plist->search_tree[plist->items[i].file] = i;
 
     if (plist->items[i].tags && plist->items[i].tags->time != -1)
@@ -251,9 +241,6 @@ void plist_sort_fname(struct plist *plist)
       plist->items_with_time++;
     }
   }
-  plist->items.resize(n);
-
-  plist->not_deleted = n;
 }
 
 /* Find an item in the list.  Return the index or -1 if not found. */
