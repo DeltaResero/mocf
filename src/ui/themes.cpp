@@ -670,7 +670,7 @@ static int load_color_theme(const char *name, const int errors_are_fatal)
   {
     if (errors_are_fatal)
     {
-      interface_fatal("Can't open theme file: %s", xstrerror(errno));
+      interface_fatal("Can't open theme file: %s", xstrerror(errno).c_str());
     }
     return 0;
   }

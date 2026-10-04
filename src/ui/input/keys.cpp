@@ -766,7 +766,7 @@ static void load_key_map(const char *file_name)
 
   if (!(file = fopen(file_name, "r")))
   {
-    fatal("Can't open keymap file: %s", xstrerror(errno));
+    fatal("Can't open keymap file: %s", xstrerror(errno).c_str());
   }
 
   /* Read lines in format:
