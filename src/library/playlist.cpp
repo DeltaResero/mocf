@@ -214,14 +214,20 @@ void plist_clear(struct plist *plist)
   plist->items_with_time = 0;
 }
 
-/* Sort the playlist by file names. */
-void plist_sort_fname(struct plist *plist)
+/* Put the playlist in the given order. */
+void plist_sort(struct plist *plist, const enum sort_order order)
 {
   std::erase_if(plist->items,
                 [](const plist_item &item) { return item.deleted; });
   std::sort(plist->items.begin(), plist->items.end(),
-            [](const plist_item &a, const plist_item &b)
-            { return compare_paths(a.file, b.file) < 0; });
+            [order](const plist_item &a, const plist_item &b)
+            {
+              if (order == SORT_DATE && a.mtime != b.mtime)
+              {
+                return a.mtime > b.mtime;
+              }
+              return compare_paths(a.file, b.file) < 0;
+            });
 
   plist->not_deleted = static_cast<int>(plist->items.size());
   plist->search_tree.clear();

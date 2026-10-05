@@ -410,7 +410,7 @@ void options_init()
   add_path("MusicDir", nullptr, check_true);
   add_bool("StartInMusicDir", false);
   add_int("CircularLogSize", 0, check_range, {0, INT_MAX});
-  add_symb("Sort", "FileName", {"FileName"});
+  add_symb("Sort", "FileName", {"FileName", "Date"});
   add_bool("ShowStreamErrors", false);
   add_bool("MP3IgnoreCRCErrors", true);
   add_bool("Repeat", false);

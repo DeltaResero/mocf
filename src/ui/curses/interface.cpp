@@ -28,6 +28,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -92,8 +93,20 @@ static bool is_subdir(const char *dir1, const char *dir2) {
   return d2.starts_with(d1);
 }
 
-static bool path_less(const std::string &a, const std::string &b) {
-  return compare_paths(a, b) < 0;
+static enum sort_order get_sort_order() {
+  return strcasecmp(options_get_symb("Sort"), "Date") ? SORT_FILE_NAME : SORT_DATE;
+}
+
+/* Do for folders and playlists what plist_sort() does for files. */
+static void sort_paths(std::vector<std::string> &paths, const enum sort_order order) {
+  std::map<std::string, time_t> mtimes;
+  if (order == SORT_DATE) {
+    for (const auto &path : paths) mtimes[path] = get_mtime(path.c_str());
+  }
+  std::sort(paths.begin(), paths.end(), [&](const std::string &a, const std::string &b) {
+    if (order == SORT_DATE && mtimes[a] != mtimes[b]) return mtimes[a] > mtimes[b];
+    return compare_paths(a, b) < 0;
+  });
 }
 
 static void sanitise_string(std::string &str) {
@@ -588,9 +601,9 @@ private:
         if (dir) cwd = dir;
 
         switch_titles_file(&dir_plist);
-        plist_sort_fname(&dir_plist);
-        std::sort(dirs.begin(), dirs.end(), path_less);
-        std::sort(playlists.begin(), playlists.end(), path_less);
+        plist_sort(&dir_plist, get_sort_order());
+        sort_paths(dirs, get_sort_order());
+        sort_paths(playlists, get_sort_order());
 
         ask_for_tags(&dir_plist, get_tags_setting());
 
@@ -720,7 +733,7 @@ private:
             if (dir == 1) {
                 plist p;
                 read_directory_recurr(path, &p);
-                plist_sort_fname(&p);
+                plist_sort(&p, get_sort_order());
                 plist_cat(&playlist, &p);
             } else if (!dir && is_sound_file(path)) {
                 if (plist_find_fname(&playlist, path) == -1) plist_add(&playlist, path);
@@ -848,7 +861,7 @@ private:
 
         if (type == F_DIR) {
             read_directory_recurr(file.c_str(), &p);
-            plist_sort_fname(&p);
+            plist_sort(&p, get_sort_order());
         } else {
             plist_load(&p, file.c_str(), cwd.c_str());
         }
