@@ -718,7 +718,10 @@ private:
             resolve_path(path, sizeof(path), arg);
 
             if (dir == 1) {
-                read_directory_recurr(path, &playlist);
+                plist p;
+                read_directory_recurr(path, &p);
+                plist_sort_fname(&p);
+                plist_cat(&playlist, &p);
             } else if (!dir && is_sound_file(path)) {
                 if (plist_find_fname(&playlist, path) == -1) plist_add(&playlist, path);
             } else if (is_plist_file(path)) {
