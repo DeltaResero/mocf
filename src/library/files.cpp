@@ -18,6 +18,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
+#include <cwctype>
 #include <optional>
 #include <algorithm>
 #include <dirent.h>
@@ -730,7 +732,19 @@ time_t get_mtime(const char *file)
   return static_cast<time_t>(-1);
 }
 
-/* Order two paths folder by folder, so that a folder's files stay together. */
+/* Does a name start with something other than a letter or a digit?  One which
+ * isn't valid in this locale is taken to start with a letter. */
+static bool starts_with_symbol(const std::string &name)
+{
+  wchar_t first;
+  std::mbstate_t state{};
+  size_t rc = std::mbrtowc(&first, name.data(), name.size(), &state);
+
+  return rc <= name.size() && !std::iswalnum(first);
+}
+
+/* Order two paths folder by folder, so that a folder's files stay together.
+ * Names starting with a symbol go first. */
 int compare_paths(const std::string &a, const std::string &b)
 {
   size_t name = 0; /* start of the first name that differs */
@@ -745,6 +759,13 @@ int compare_paths(const std::string &a, const std::string &b)
 
   std::string name_a = a.substr(name, a.find('/', name) - name);
   std::string name_b = b.substr(name, b.find('/', name) - name);
+  bool symbol = starts_with_symbol(name_a);
+
+  if (symbol != starts_with_symbol(name_b))
+  {
+    return symbol ? -1 : 1;
+  }
+
   int rc = strcoll(name_a.c_str(), name_b.c_str());
 
   /* The locale can treat different names as equal. */

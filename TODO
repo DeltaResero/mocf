@@ -39,8 +39,6 @@ Known Bugs:
     around the time of file-to-file transitions), but these are not visible
     to the users and difficult to solve without compromising gapless playback.
 * Directory and playlists:
-  - When sorting by file name (directories), put files beginning with a
-    non-alphanumeric character at the top.
   - The interface does not show changes when a file's tags are updated by
     another program.
   - The interface continues to show file names after ReadTags is toggled

@@ -92,14 +92,8 @@ static bool is_subdir(const char *dir1, const char *dir2) {
   return d2.starts_with(d1);
 }
 
-static bool sort_strcmp_func(const std::string &a, const std::string &b) {
-  return strcoll(a.c_str(), b.c_str()) < 0;
-}
-
-static bool sort_dirs_func(const std::string &a, const std::string &b) {
-  if (a == "../") return true;
-  if (b == "../") return false;
-  return strcmp(a.c_str(), b.c_str()) < 0;
+static bool path_less(const std::string &a, const std::string &b) {
+  return compare_paths(a, b) < 0;
 }
 
 static void sanitise_string(std::string &str) {
@@ -595,8 +589,8 @@ private:
 
         switch_titles_file(&dir_plist);
         plist_sort_fname(&dir_plist);
-        std::sort(dirs.begin(), dirs.end(), sort_dirs_func);
-        std::sort(playlists.begin(), playlists.end(), sort_strcmp_func);
+        std::sort(dirs.begin(), dirs.end(), path_less);
+        std::sort(playlists.begin(), playlists.end(), path_less);
 
         ask_for_tags(&dir_plist, get_tags_setting());
 
