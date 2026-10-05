@@ -221,10 +221,7 @@ void plist_sort_fname(struct plist *plist)
                 [](const plist_item &item) { return item.deleted; });
   std::sort(plist->items.begin(), plist->items.end(),
             [](const plist_item &a, const plist_item &b)
-            {
-              int rc = strcoll(a.file.c_str(), b.file.c_str());
-              return rc != 0 ? rc < 0 : a.file < b.file;
-            });
+            { return compare_paths(a.file, b.file) < 0; });
 
   plist->not_deleted = static_cast<int>(plist->items.size());
   plist->search_tree.clear();

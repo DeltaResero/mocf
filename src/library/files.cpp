@@ -730,6 +730,27 @@ time_t get_mtime(const char *file)
   return static_cast<time_t>(-1);
 }
 
+/* Order two paths folder by folder, so that a folder's files stay together. */
+int compare_paths(const std::string &a, const std::string &b)
+{
+  size_t name = 0; /* start of the first name that differs */
+
+  for (size_t i = 0; i < std::min(a.size(), b.size()) && a[i] == b[i]; i++)
+  {
+    if (a[i] == '/')
+    {
+      name = i + 1;
+    }
+  }
+
+  std::string name_a = a.substr(name, a.find('/', name) - name);
+  std::string name_b = b.substr(name, b.find('/', name) - name);
+  int rc = strcoll(name_a.c_str(), name_b.c_str());
+
+  /* The locale can treat different names as equal. */
+  return rc != 0 ? rc : a.compare(b);
+}
+
 /* Convert file path to absolute path */
 std::string absolute_path(const char *path, const char *cwd)
 {

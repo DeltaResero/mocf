@@ -36,6 +36,7 @@
   std::string find_match_dir(const std::string &pattern);
   int file_exists(const char *file);
   time_t get_mtime(const char *file);
+  int compare_paths(const std::string &a, const std::string &b);
   std::unique_ptr<struct file_tags> read_file_tags(
       const char *file, std::unique_ptr<struct file_tags> present_tags,
       const int tags_sel);
