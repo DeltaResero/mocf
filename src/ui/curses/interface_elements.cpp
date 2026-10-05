@@ -2002,9 +2002,12 @@ static void main_win_update_dir_content(struct main_win *w,
   m = find_side_menu(w,
                      iface_menu == IFACE_MENU_DIR ? MENU_DIR : MENU_PLAYLIST);
 
+  std::string selected = side_menu_get_curr_file(m);
   side_menu_get_state(m, &ms);
   side_menu_make_list_content(m, files, dirs, playlists, 1);
   side_menu_set_state(m, &ms);
+  /* Other files may have moved the selected one to another row. */
+  menu_setcurritem_file(m->menu.list.main.get(), selected.c_str());
   if (!w->curr_file.empty())
   {
     side_menu_mark_file(m, w->curr_file.c_str());
