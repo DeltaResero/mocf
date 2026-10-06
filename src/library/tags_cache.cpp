@@ -344,7 +344,8 @@ class DbCursorGuard
 {
 public:
   explicit DbCursorGuard(DBC *cur) : cur_(cur) {}
-  ~DbCursorGuard()
+  ~DbCursorGuard() { close(); }
+  void close()
   {
     if (!cur_) return;
 #if DB_VERSION_MAJOR == 4 && DB_VERSION_MINOR < 6
@@ -352,6 +353,7 @@ public:
 #else
     (void)cur_->close(cur_);
 #endif
+    cur_ = nullptr;
   }
   DbCursorGuard(const DbCursorGuard &) = delete;
   DbCursorGuard &operator=(const DbCursorGuard &) = delete;
@@ -503,6 +505,9 @@ static void tags_cache_gc(struct tags_cache *c)
   debug("Elements in cache: %d (limit %d)", nitems, c->max_items);
 
   c->nitems = nitems;
+
+  /* The removal could wait forever for a lock that the cursor holds. */
+  cur_guard.close();
 
   if (last_referenced)
   {
