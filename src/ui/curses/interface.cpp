@@ -205,6 +205,7 @@ private:
     /* Folders and playlists listed above the files in dir_plist. */
     std::vector<std::string> dir_subdirs;
     std::vector<std::string> dir_playlists;
+    time_t dir_read_time = 0;
     std::queue<Event> events;
     std::string cwd;
     bool playlist_dirty = false;
@@ -591,6 +592,22 @@ private:
         }
     }
 
+    /* Copy the tags of files that haven't changed since the last read. */
+    void keep_tags(plist *new_plist) {
+        for (int i = 0; i < static_cast<int>(new_plist->items.size()); i++) {
+            plist_item &item = new_plist->items[i];
+            int n = plist_find_fname(&dir_plist, item.file.c_str());
+            if (n == -1 || !dir_plist.items[n].tags) continue;
+
+            /* One changed in the second of that read could have changed again. */
+            const plist_item &old = dir_plist.items[n];
+            if (old.mtime == item.mtime && old.mtime < dir_read_time) {
+                plist_set_tags(new_plist, i, old.tags.get());
+                item.title_tags = old.title_tags;
+            }
+        }
+    }
+
     int go_to_dir(const char *dir, const int reload) {
         std::string last_dir;
         const char *new_dir = dir ? dir : cwd.c_str();
@@ -606,6 +623,7 @@ private:
         }
 
         plist new_dir_plist;
+        const time_t read_time = time(nullptr);
         dirs.reserve(FILES_LIST_INIT_SIZE);
         playlists.reserve(FILES_LIST_INIT_SIZE);
 
@@ -614,6 +632,8 @@ private:
             return 0;
         }
 
+        if (reload) keep_tags(&new_dir_plist);
+        dir_read_time = read_time;
         dir_plist = std::move(new_dir_plist);
         dir_subdirs = std::move(dirs);
         dir_playlists = std::move(playlists);
