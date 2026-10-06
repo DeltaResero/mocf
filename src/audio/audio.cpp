@@ -1195,6 +1195,13 @@ void audio_plist_clear()
   plist_clear(&playlist);
 }
 
+/* Replace the playlist.  Files played shuffled go on in the order they have. */
+void audio_plist_set(const struct plist &new_plist)
+{
+  std::lock_guard<std::mutex> lock(plist_mtx);
+  playlist = new_plist;
+}
+
 void audio_queue_clear()
 {
   std::lock_guard<std::mutex> lock(plist_mtx);

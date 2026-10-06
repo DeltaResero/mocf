@@ -210,6 +210,9 @@ private:
     bool playlist_dirty = false;
     bool first_run = true;
     plist *engine_plist = nullptr;
+    /* The folder the player got its files from, and their order. */
+    std::string engine_dir;
+    enum sort_order engine_order = SORT_FILE_NAME;
     file_info curr_file;
     int silent_seek_pos = -1;
     time_t silent_seek_key_last = 0;
@@ -580,6 +583,12 @@ private:
         plist_sort(&dir_plist, get_sort_order());
         sort_paths(dir_subdirs, get_sort_order());
         sort_paths(dir_playlists, get_sort_order());
+
+        /* If this folder is being played, go on in the new order. */
+        if (engine_plist == &dir_plist && engine_dir == cwd && engine_order != get_sort_order()) {
+            audio_plist_set(dir_plist);
+            engine_order = get_sort_order();
+        }
     }
 
     int go_to_dir(const char *dir, const int reload) {
@@ -817,6 +826,8 @@ private:
         if (curr_plist == &dir_plist || curr_plist != engine_plist || playlist_dirty) {
             send_playlist(curr_plist, 1);
             engine_plist = curr_plist;
+            engine_dir = cwd;
+            engine_order = get_sort_order();
             playlist_dirty = false;
         }
         audio_play(file);
