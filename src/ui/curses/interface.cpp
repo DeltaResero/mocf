@@ -94,13 +94,22 @@ static bool is_subdir(const char *dir1, const char *dir2) {
 }
 
 /* Values of the Sort option, in the order of enum sort_order. */
-static constexpr const char *sort_names[] = {"FileName", "Date"};
+static constexpr const char *sort_names[] = {"FileName", "Date", "Track"};
 
 static enum sort_order get_sort_order() {
   for (size_t i = 0; i < std::size(sort_names); i++) {
     if (!strcasecmp(options_get_symb("Sort"), sort_names[i])) return static_cast<enum sort_order>(i);
   }
   return SORT_FILE_NAME;
+}
+
+/* Tags that are needed for the order the Sort option asks for. */
+static int get_sort_tags() {
+  return get_sort_order() == SORT_TRACK ? TAGS_COMMENTS : 0;
+}
+
+static bool lacks_tags(const plist_item &item, const int tags_sel) {
+  return tags_sel & ~(item.tags ? item.tags->filled : 0);
 }
 
 /* Do for folders and playlists what plist_sort() does for files. */
@@ -122,6 +131,12 @@ static void sanitise_string(std::string &str) {
       break;
     }
   }
+}
+
+static void sanitise_tags(file_tags *tags) {
+  sanitise_string(tags->title);
+  sanitise_string(tags->artist);
+  sanitise_string(tags->album);
 }
 
 static time_t rounded_time() {
@@ -206,6 +221,7 @@ private:
     std::vector<std::string> dir_subdirs;
     std::vector<std::string> dir_playlists;
     time_t dir_read_time = 0;
+    enum sort_order dir_order = SORT_FILE_NAME;
     std::queue<Event> events;
     std::string cwd;
     bool playlist_dirty = false;
@@ -322,7 +338,7 @@ private:
         int req = 0;
         if (tags_sel != 0) {
             for (int i = 0; i < static_cast<int>(p->items.size()); i++) {
-                if (!plist_deleted(p, i) && (!p->items[i].tags || ~p->items[i].tags->filled & tags_sel)) {
+                if (!plist_deleted(p, i) && lacks_tags(p->items[i], tags_sel)) {
                     std::string file = plist_get_file(p, i);
                     req += send_tags_request(file.c_str(), tags_sel);
                 }
@@ -352,10 +368,7 @@ private:
 
     void ev_file_tags(const tag_ev_response *data) {
         int n;
-        file_tags *mutable_tags = data->tags.get();
-        sanitise_string(mutable_tags->title);
-        sanitise_string(mutable_tags->artist);
-        sanitise_string(mutable_tags->album);
+        sanitise_tags(data->tags.get());
 
         if ((n = plist_find_fname(&dir_plist, data->file.c_str())) != -1) {
             update_item_tags(&dir_plist, n, data->tags.get());
@@ -566,8 +579,12 @@ private:
 
             if (type == EV_FILE_TAGS) {
                 tag_ev_response *ev = static_cast<tag_ev_response *>(data);
-                if (plist_find_fname(p, ev->file.c_str()) != -1) {
-                    if (ev->tags->filled & tags_sel) files--;
+                int n = plist_find_fname(p, ev->file.c_str());
+                /* Requests made earlier can bring the same tags twice. */
+                if (n != -1 && lacks_tags(p->items[n], tags_sel)) {
+                    sanitise_tags(ev->tags.get());
+                    update_item_tags(p, n, ev->tags.get());
+                    if (!lacks_tags(p->items[n], tags_sel)) files--;
                 }
                 if (!no_iface) server_event(type, data);
                 else free_event_data(type, data);
@@ -580,16 +597,38 @@ private:
         iface_set_status("");
     }
 
+    bool dir_tags_ready() {
+        return std::none_of(dir_plist.items.begin(), dir_plist.items.end(),
+                            [sel = get_sort_tags()](const plist_item &item) { return lacks_tags(item, sel); });
+    }
+
     void sort_dir() {
         plist_sort(&dir_plist, get_sort_order());
         sort_paths(dir_subdirs, get_sort_order());
         sort_paths(dir_playlists, get_sort_order());
 
+        /* It isn't in track order until all the tags are in. */
+        dir_order = dir_tags_ready() ? get_sort_order() : SORT_FILE_NAME;
+
         /* If this folder is being played, go on in the new order. */
-        if (engine_plist == &dir_plist && engine_dir == cwd && engine_order != get_sort_order()) {
+        if (engine_plist == &dir_plist && engine_dir == cwd && engine_order != dir_order) {
             audio_plist_set(dir_plist);
-            engine_order = get_sort_order();
+            engine_order = dir_order;
         }
+    }
+
+    /* Sort the current folder again and show the result. */
+    void resort_dir() {
+        sort_dir();
+        iface_update_dir_content(IFACE_MENU_DIR, &dir_plist, dir_subdirs, dir_playlists);
+        iface_update_queue_positions(&queue, nullptr, &dir_plist, nullptr);
+    }
+
+    /* Read all the files in and below a folder, sorted. */
+    void read_dir_tree(const char *dir, plist *p) {
+        read_directory_recurr(dir, p);
+        if (get_sort_tags()) fill_tags(p, get_sort_tags(), 0);
+        plist_sort(p, get_sort_order());
     }
 
     /* Copy the tags of files that haven't changed since the last read. */
@@ -649,10 +688,11 @@ private:
         switch_titles_file(&dir_plist);
         sort_dir();
 
-        ask_for_tags(&dir_plist, get_tags_setting());
+        ask_for_tags(&dir_plist, get_tags_setting() | get_sort_tags());
 
         if (reload) {
             iface_update_dir_content(IFACE_MENU_DIR, &dir_plist, dir_subdirs, dir_playlists);
+            iface_show_num_files(static_cast<int>(plist_count(&dir_plist) + dir_subdirs.size() + dir_playlists.size()));
         } else {
             iface_set_dir_content(IFACE_MENU_DIR, &dir_plist, dir_subdirs, dir_playlists);
 #ifdef HAVE_SYS_INOTIFY_H
@@ -776,8 +816,7 @@ private:
 
             if (dir == 1) {
                 plist p;
-                read_directory_recurr(path, &p);
-                plist_sort(&p, get_sort_order());
+                read_dir_tree(path, &p);
                 plist_cat(&playlist, &p);
             } else if (!dir && is_sound_file(path)) {
                 if (plist_find_fname(&playlist, path) == -1) plist_add(&playlist, path);
@@ -847,7 +886,7 @@ private:
             send_playlist(curr_plist, 1);
             engine_plist = curr_plist;
             engine_dir = cwd;
-            engine_order = get_sort_order();
+            engine_order = dir_order;
             playlist_dirty = false;
         }
         audio_play(file);
@@ -906,8 +945,7 @@ private:
         plist p;
 
         if (type == F_DIR) {
-            read_directory_recurr(file.c_str(), &p);
-            plist_sort(&p, get_sort_order());
+            read_dir_tree(file.c_str(), &p);
         } else {
             plist_load(&p, file.c_str(), cwd.c_str());
         }
@@ -1038,9 +1076,8 @@ private:
         options_set_symb("Sort", name);
 
         if (!cwd.empty()) {
-            sort_dir();
-            iface_update_dir_content(IFACE_MENU_DIR, &dir_plist, dir_subdirs, dir_playlists);
-            iface_update_queue_positions(&queue, nullptr, &dir_plist, nullptr);
+            ask_for_tags(&dir_plist, get_sort_tags());
+            resort_dir();
         }
         iface_set_status((std::string("Sort: ") + name).c_str());
     }
@@ -1594,6 +1631,8 @@ public:
 #endif
 
             dequeue_events();
+            /* The last of the tags needed for sorting may have come in. */
+            if (dir_order != get_sort_order() && !cwd.empty() && !iface_in_entry() && dir_tags_ready()) resort_dir();
 #ifdef HAVE_SYS_INOTIFY_H
             ret = pselect(std::max(engine_event_queue_fd(g_engine_eq), inotify_fd) + 1, &fds, nullptr, nullptr, &timeout, nullptr);
 #else

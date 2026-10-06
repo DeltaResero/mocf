@@ -99,7 +99,8 @@
   enum sort_order
   {
     SORT_FILE_NAME,
-    SORT_DATE
+    SORT_DATE,
+    SORT_TRACK
   };
 
   struct plist

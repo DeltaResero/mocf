@@ -214,6 +214,37 @@ void plist_clear(struct plist *plist)
   plist->items_with_time = 0;
 }
 
+/* Order two files by folder, album, track number and name. */
+static bool track_less(const plist_item &a, const plist_item &b)
+{
+  static const file_tags no_tags{};
+  const file_tags &tags_a = a.tags ? *a.tags : no_tags;
+  const file_tags &tags_b = b.tags ? *b.tags : no_tags;
+  const std::string dir_a = a.file.substr(0, a.file.rfind('/'));
+  const std::string dir_b = b.file.substr(0, b.file.rfind('/'));
+
+  if (dir_a != dir_b)
+  {
+    return compare_paths(dir_a, dir_b) < 0;
+  }
+
+  /* Files without an album or a track number go after those with one. */
+  if (tags_a.album != tags_b.album)
+  {
+    return tags_b.album.empty() ||
+           (!tags_a.album.empty() &&
+            compare_names(tags_a.album, tags_b.album) < 0);
+  }
+
+  if (tags_a.track != tags_b.track)
+  {
+    return tags_b.track == -1 ||
+           (tags_a.track != -1 && tags_a.track < tags_b.track);
+  }
+
+  return compare_paths(a.file, b.file) < 0;
+}
+
 /* Put the playlist in the given order. */
 void plist_sort(struct plist *plist, const enum sort_order order)
 {
@@ -222,6 +253,10 @@ void plist_sort(struct plist *plist, const enum sort_order order)
   std::sort(plist->items.begin(), plist->items.end(),
             [order](const plist_item &a, const plist_item &b)
             {
+              if (order == SORT_TRACK)
+              {
+                return track_less(a, b);
+              }
               if (order == SORT_DATE && a.mtime != b.mtime)
               {
                 return a.mtime > b.mtime;

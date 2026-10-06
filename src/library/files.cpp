@@ -743,8 +743,23 @@ static bool starts_with_symbol(const std::string &name)
   return rc <= name.size() && !std::iswalnum(first);
 }
 
-/* Order two paths folder by folder, so that a folder's files stay together.
- * Names starting with a symbol go first. */
+/* Order two names as the locale does, but with symbols first. */
+int compare_names(const std::string &a, const std::string &b)
+{
+  bool symbol = starts_with_symbol(a);
+
+  if (symbol != starts_with_symbol(b))
+  {
+    return symbol ? -1 : 1;
+  }
+
+  int rc = strcoll(a.c_str(), b.c_str());
+
+  /* The locale can treat different names as equal. */
+  return rc != 0 ? rc : a.compare(b);
+}
+
+/* Order two paths folder by folder, so that a folder's files stay together. */
 int compare_paths(const std::string &a, const std::string &b)
 {
   size_t name = 0; /* start of the first name that differs */
@@ -757,18 +772,10 @@ int compare_paths(const std::string &a, const std::string &b)
     }
   }
 
-  std::string name_a = a.substr(name, a.find('/', name) - name);
-  std::string name_b = b.substr(name, b.find('/', name) - name);
-  bool symbol = starts_with_symbol(name_a);
+  int rc = compare_names(a.substr(name, a.find('/', name) - name),
+                         b.substr(name, b.find('/', name) - name));
 
-  if (symbol != starts_with_symbol(name_b))
-  {
-    return symbol ? -1 : 1;
-  }
-
-  int rc = strcoll(name_a.c_str(), name_b.c_str());
-
-  /* The locale can treat different names as equal. */
+  /* One path can be the beginning of the other. */
   return rc != 0 ? rc : a.compare(b);
 }
 
