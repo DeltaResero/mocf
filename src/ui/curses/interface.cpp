@@ -93,8 +93,14 @@ static bool is_subdir(const char *dir1, const char *dir2) {
   return d2.starts_with(d1);
 }
 
+/* Values of the Sort option, in the order of enum sort_order. */
+static constexpr const char *sort_names[] = {"FileName", "Date"};
+
 static enum sort_order get_sort_order() {
-  return strcasecmp(options_get_symb("Sort"), "Date") ? SORT_FILE_NAME : SORT_DATE;
+  for (size_t i = 0; i < std::size(sort_names); i++) {
+    if (!strcasecmp(options_get_symb("Sort"), sort_names[i])) return static_cast<enum sort_order>(i);
+  }
+  return SORT_FILE_NAME;
 }
 
 /* Do for folders and playlists what plist_sort() does for files. */
@@ -196,6 +202,9 @@ private:
     plist playlist;
     plist queue;
     plist dir_plist;
+    /* Folders and playlists listed above the files in dir_plist. */
+    std::vector<std::string> dir_subdirs;
+    std::vector<std::string> dir_playlists;
     std::queue<Event> events;
     std::string cwd;
     bool playlist_dirty = false;
@@ -567,6 +576,12 @@ private:
         iface_set_status("");
     }
 
+    void sort_dir() {
+        plist_sort(&dir_plist, get_sort_order());
+        sort_paths(dir_subdirs, get_sort_order());
+        sort_paths(dir_playlists, get_sort_order());
+    }
+
     int go_to_dir(const char *dir, const int reload) {
         std::string last_dir;
         const char *new_dir = dir ? dir : cwd.c_str();
@@ -591,6 +606,8 @@ private:
         }
 
         dir_plist = std::move(new_dir_plist);
+        dir_subdirs = std::move(dirs);
+        dir_playlists = std::move(playlists);
 
 #ifdef HAVE_SYS_INOTIFY_H
         if (!reload && inotify_wd >= 0) {
@@ -601,16 +618,14 @@ private:
         if (dir) cwd = dir;
 
         switch_titles_file(&dir_plist);
-        plist_sort(&dir_plist, get_sort_order());
-        sort_paths(dirs, get_sort_order());
-        sort_paths(playlists, get_sort_order());
+        sort_dir();
 
         ask_for_tags(&dir_plist, get_tags_setting());
 
         if (reload) {
-            iface_update_dir_content(IFACE_MENU_DIR, &dir_plist, dirs, playlists);
+            iface_update_dir_content(IFACE_MENU_DIR, &dir_plist, dir_subdirs, dir_playlists);
         } else {
-            iface_set_dir_content(IFACE_MENU_DIR, &dir_plist, dirs, playlists);
+            iface_set_dir_content(IFACE_MENU_DIR, &dir_plist, dir_subdirs, dir_playlists);
 #ifdef HAVE_SYS_INOTIFY_H
             if (inotify_fd >= 0) {
                 inotify_wd = inotify_add_watch(inotify_fd, new_dir, IN_MODIFY | IN_CREATE | IN_DELETE);
@@ -985,6 +1000,18 @@ private:
         options_set_bool("ShowFormat", show_format);
         iface_set_status(show_format ? "ShowFormat: yes" : "ShowFormat: no");
         iface_update_show_format();
+    }
+
+    void toggle_sort() {
+        const char *name = sort_names[(get_sort_order() + 1) % std::size(sort_names)];
+        options_set_symb("Sort", name);
+
+        if (!cwd.empty()) {
+            sort_dir();
+            iface_update_dir_content(IFACE_MENU_DIR, &dir_plist, dir_subdirs, dir_playlists);
+            iface_update_queue_positions(&queue, nullptr, &dir_plist, nullptr);
+        }
+        iface_set_status((std::string("Sort: ") + name).c_str());
     }
 
     void reread_dir() {
@@ -1398,6 +1425,7 @@ private:
                     break;
                 case KEY_CMD_TOGGLE_SHOW_TIME: toggle_show_time(); break;
                 case KEY_CMD_TOGGLE_SHOW_FORMAT: toggle_show_format(); break;
+                case KEY_CMD_TOGGLE_SORT: toggle_sort(); break;
                 case KEY_CMD_GO_TO_PLAYING_FILE: go_to_playing_file(); break;
                 case KEY_CMD_GO_DIR: iface_make_entry(ENTRY_GO_DIR); break;
                 case KEY_CMD_GO_DIR_UP: go_dir_up(); break;

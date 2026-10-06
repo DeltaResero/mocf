@@ -4259,9 +4259,8 @@ void iface_update_dir_content(const enum iface_menu iface_menu,
                               const std::vector<std::string> &playlists)
 {
   main_win_update_dir_content(&main_win, iface_menu, files, dirs, playlists);
-  info_win_set_files_time(&info_win,
-                          main_win_get_files_time(&main_win, iface_menu),
-                          main_win_is_time_for_all(&main_win, iface_menu));
+  info_win_set_files_time(&info_win, main_win_get_curr_files_time(&main_win),
+                          main_win_is_curr_time_for_all(&main_win));
 
   iface_show_num_files(static_cast<int>(plist_count(files) + dirs.size() +
                                         playlists.size()));

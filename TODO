@@ -80,7 +80,6 @@ Future Wishlist (items marked with $ are bigger changes requiring more time):
 * Don't use PATH_MAX.
 * Seek forward using the content of the output buffer.
 *$ Locales.
-* Add a key for switching sort modes.
 *$ Equalizer visual/interactive display like Beep Media Player's.  (mocf
   already has a working parametric biquad equalizer with EQSET presets;
   what's missing is a BMP-style graphical/interactive front end for it.)
