@@ -95,7 +95,6 @@ struct tags_cache
 #ifdef HAVE_DB_H
   DB_ENV *db_env;
   DB *db;
-  u_int32_t locker;
 #endif
 
   int max_items; /* maximum number of items in the cache. */
@@ -304,41 +303,8 @@ private:
 };
 #endif
 
-/* A held record lock has the same hazard as the DBT above, with a worse
- * consequence.  If fatal() throws past an explicit lock_put(), the locker
- * keeps the lock for the life of the process, and Berkeley DB then wedges
- * on shutdown building a report of the locks still held. */
-#ifdef HAVE_DB_H
-class DbLockGuard
-{
-public:
-  DbLockGuard(DB_ENV *env, DB_LOCK &lock) : env_(env), lock_(lock) {}
-  ~DbLockGuard()
-  {
-    /* Must not throw: this can run while an exception is already on its way
-     * out, where throwing again would terminate the process. */
-    if (env_) (void)env_->lock_put(env_, &lock_);
-  }
-
-  /* Release on the normal path, where the caller can still report failure. */
-  int release()
-  {
-    DB_ENV *env = env_;
-    env_ = nullptr;
-    return env->lock_put(env, &lock_);
-  }
-
-  DbLockGuard(const DbLockGuard &) = delete;
-  DbLockGuard &operator=(const DbLockGuard &) = delete;
-
-private:
-  DB_ENV *env_;
-  DB_LOCK &lock_;
-};
-#endif
-
-/* A cursor holds read locks of its own, so leaving one open on the way out
- * of a function reaches the same shutdown wedge as a leaked record lock. */
+/* A cursor holds read locks, so leaving one open on the way out of a function
+ * wedges Berkeley DB on shutdown, building a report of the locks still held. */
 #ifdef HAVE_DB_H
 class DbCursorGuard
 {
@@ -363,28 +329,25 @@ private:
 };
 #endif
 
-/* This function ensures that a DB function takes place while holding a
- * database record lock.  It also provides an initialised database thang
- * for the key and record.
+/* This function calls a DB function with an initialised database thang for
+ * the key and record.  It takes no lock: the database does its own locking,
+ * and the worst two threads can do to each other is to read a file twice.
  *
  * fn must accept (struct tags_cache *, const char *file, int tags_sel,
- * int notify, DBT *key, DBT *record) and must not acquire or release DB
- * locks itself.  It is a template rather than a void*-returning function
- * pointer so that each caller's return type -- an owning
- * std::unique_ptr<file_tags> for locked_read_add, a plain bool for
- * locked_add_request -- comes back typed, instead of being multiplexed
- * through void* (which previously relied on nullptr/(void*)1 as an ad hoc
- * boolean and a raw ownership-transferring pointer sharing one type). */
+ * int notify, DBT *key, DBT *record). It is a template rather than a
+ * void*-returning function pointer so that each caller's return type -- an
+ * owning std::unique_ptr<file_tags> for db_read_add, a plain bool for
+ * db_add_request -- comes back typed, instead of being multiplexed through
+ * void* (which previously relied on nullptr/(void*)1 as an ad hoc boolean
+ * and a raw ownership-transferring pointer sharing one type). */
 #ifdef HAVE_DB_H
 template <typename Fn>
-static auto with_db_lock(Fn fn, struct tags_cache *c, const char *file,
-                         int tags_sel, int notify)
+static auto with_db_record(Fn fn, struct tags_cache *c, const char *file,
+                           int tags_sel, int notify)
 {
-  int rc;
-  DB_LOCK lock;
   DBT key, record;
 
-  assert(c->db_env != nullptr);
+  assert(c->db != nullptr);
 
   memset(&key, 0, sizeof(key));
   key.data = const_cast<char *>(file);
@@ -394,22 +357,7 @@ static auto with_db_lock(Fn fn, struct tags_cache *c, const char *file,
   record.flags = DB_DBT_MALLOC;
   DbtGuard record_guard(record);
 
-  rc = c->db_env->lock_get(c->db_env, c->locker, 0, &key, DB_LOCK_WRITE, &lock);
-  if (rc)
-  {
-    fatal("Can't get DB lock: %s", db_strerror(rc));
-  }
-  DbLockGuard lock_guard(c->db_env, lock);
-
-  auto result = fn(c, file, tags_sel, notify, &key, &record);
-
-  rc = lock_guard.release();
-  if (rc)
-  {
-    fatal("Can't release DB lock: %s", db_strerror(rc));
-  }
-
-  return result;
+  return fn(c, file, tags_sel, notify, &key, &record);
 }
 #endif
 
@@ -631,11 +579,11 @@ static std::unique_ptr<file_tags> read_missing_tags(
 
 /* Read the selected tags for this file and add it to the cache. */
 #ifdef HAVE_DB_H
-static std::unique_ptr<file_tags> locked_read_add(struct tags_cache *c,
-                                                   const char *file,
-                                                   const int tags_sel,
-                                                   const int notify, DBT *key,
-                                                   DBT *serialized_cache_rec)
+static std::unique_ptr<file_tags> db_read_add(struct tags_cache *c,
+                                               const char *file,
+                                               const int tags_sel,
+                                               const int notify, DBT *key,
+                                               DBT *serialized_cache_rec)
 {
   int ret;
   std::unique_ptr<file_tags> tags;
@@ -710,7 +658,7 @@ static struct file_tags *tags_cache_read_add(struct tags_cache *c DB_ONLY,
 #ifdef HAVE_DB_H
   if (c->max_items)
   {
-    tags = with_db_lock(locked_read_add, c, file, tags_sel, notify);
+    tags = with_db_record(db_read_add, c, file, tags_sel, notify);
   }
   else
 #endif
@@ -796,10 +744,9 @@ void tags_cache_free(struct tags_cache *c)
     c->request_cond.notify_one();
   }
 
-  /* Wait for the reader thread to actually exit before touching db/db_env/
-   * locker below. It may be mid-request right now; closing the environment
-   * or freeing the locker out from under it corrupts BDB's internal state
-   * (BDB2060: "Freeing locker with locks held") and crashes. */
+  /* Wait for the reader thread to actually exit before touching db/db_env
+   * below. It may be mid-request right now; closing the environment out
+   * from under it corrupts BDB's internal state and crashes. */
   if (c->reader_thread.joinable()) c->reader_thread.join();
 
 #ifdef HAVE_DB_H
@@ -818,7 +765,6 @@ void tags_cache_free(struct tags_cache *c)
 #ifdef HAVE_DB_H
   if (c->db_env)
   {
-    c->db_env->lock_id_free(c->db_env, c->locker);
 #ifndef NDEBUG
     c->db_env->set_errcall(c->db_env, nullptr);
     c->db_env->set_msgcall(c->db_env, nullptr);
@@ -835,9 +781,9 @@ void tags_cache_free(struct tags_cache *c)
 }
 
 #ifdef HAVE_DB_H
-static bool locked_add_request(struct tags_cache *c, const char *file,
-                               int tags_sel, int notify, DBT *key,
-                               DBT *serialized_cache_rec)
+static bool db_add_request(struct tags_cache *c, const char *file,
+                           int tags_sel, int notify, DBT *key,
+                           DBT *serialized_cache_rec)
 {
   int db_ret;
   struct cache_record rec;
@@ -888,7 +834,7 @@ void tags_cache_add_request(struct tags_cache *c, const char *file,
 #ifdef HAVE_DB_H
   if (c->max_items)
   {
-    found = with_db_lock(locked_add_request, c, file, tags_sel, 1);
+    found = with_db_record(db_add_request, c, file, tags_sel, 1);
   }
 #endif
 
@@ -1226,13 +1172,6 @@ void tags_cache_load(struct tags_cache *c DB_ONLY,
   if (ret)
   {
     error("Can't open DB environment (%s): %s", cache_dir, db_strerror(ret));
-    goto err;
-  }
-
-  ret = c->db_env->lock_id(c->db_env, &c->locker);
-  if (ret)
-  {
-    error_errno("Failed to get DB locker", ret);
     goto err;
   }
 
