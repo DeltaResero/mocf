@@ -705,7 +705,7 @@ private:
 
         if (reload) {
             iface_update_dir_content(IFACE_MENU_DIR, &dir_plist, dir_subdirs, dir_playlists);
-            iface_show_num_files(static_cast<int>(plist_count(&dir_plist) + dir_subdirs.size() + dir_playlists.size()));
+            iface_show_num_files(static_cast<int>(iface_in_plist_menu() ? plist_count(&playlist) : plist_count(&dir_plist) + dir_subdirs.size() + dir_playlists.size()));
         } else {
             iface_set_dir_content(IFACE_MENU_DIR, &dir_plist, dir_subdirs, dir_playlists);
         }
@@ -714,7 +714,7 @@ private:
         iface_set_title(IFACE_MENU_DIR, cwd.c_str());
         iface_update_queue_positions(&queue, nullptr, &dir_plist, nullptr);
 
-        if (iface_in_plist_menu()) iface_switch_to_dir();
+        if (!reload && iface_in_plist_menu()) iface_switch_to_dir();
 
         return 1;
     }
@@ -1108,7 +1108,9 @@ private:
 #endif
 
     void reread_dir() {
+        const bool in_plist = iface_in_plist_menu();
         while (go_to_dir(nullptr, 1) == 0) go_dir_up();
+        if (in_plist && !iface_in_plist_menu()) iface_switch_to_plist();
     }
 
     void cmd_clear_playlist() { clear_playlist(); }
