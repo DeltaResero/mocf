@@ -221,6 +221,7 @@ private:
     std::vector<std::string> dir_subdirs;
     std::vector<std::string> dir_playlists;
     time_t dir_read_time = 0;
+    bool dir_changed = false; /* on disk, since it was read */
     enum sort_order dir_order = SORT_FILE_NAME;
     std::queue<Event> events;
     std::string cwd;
@@ -690,6 +691,7 @@ private:
 
         if (reload) keep_tags(&new_dir_plist);
         dir_read_time = read_time;
+        dir_changed = false;
         dir_plist = std::move(new_dir_plist);
         dir_subdirs = std::move(dirs);
         dir_playlists = std::move(playlists);
@@ -1654,6 +1656,8 @@ public:
 #endif
 
             dequeue_events();
+            /* A search has the list to itself until it's over. */
+            if (dir_changed && !iface_in_entry()) reread_dir();
             /* The last of the tags needed for sorting may have come in. */
             if (dir_order != get_sort_order() && !cwd.empty() && !iface_in_entry() && dir_tags_ready()) resort_dir();
 #ifdef HAVE_SYS_INOTIFY_H
@@ -1685,7 +1689,7 @@ public:
                     if (FD_ISSET(engine_event_queue_fd(g_engine_eq), &fds)) get_and_handle_event();
                     do_silent_seek();
 #ifdef HAVE_SYS_INOTIFY_H
-                    if (FD_ISSET(inotify_fd, &fds) && read_dir_events()) reread_dir();
+                    if (FD_ISSET(inotify_fd, &fds) && read_dir_events()) dir_changed = true;
 #endif
                 }
             } else if (user_wants_interrupt()) {
