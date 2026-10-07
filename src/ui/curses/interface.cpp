@@ -1108,9 +1108,14 @@ private:
 #endif
 
     void reread_dir() {
+        if (go_to_dir(nullptr, 1)) return;
+
+        /* It's gone, so go to the nearest folder above it that isn't. */
         const bool in_plist = iface_in_plist_menu();
-        while (go_to_dir(nullptr, 1) == 0) go_dir_up();
-        if (in_plist && !iface_in_plist_menu()) iface_switch_to_plist();
+        std::string dir = cwd;
+        do dir = dir_up(dir);
+        while (!go_to_dir(dir.c_str(), 0) && dir.size() > 1);
+        if (in_plist) iface_switch_to_plist();
     }
 
     void cmd_clear_playlist() { clear_playlist(); }
