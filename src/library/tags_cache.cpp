@@ -494,7 +494,7 @@ static void tags_cache_sync(struct tags_cache *c)
 
 /* Add this tags object for the file to the cache. */
 #ifdef HAVE_DB_H
-static void tags_cache_add(struct tags_cache *c, const char *file, DBT *key,
+static void tags_cache_add(struct tags_cache *c, time_t mod_time, DBT *key,
                            struct file_tags *tags)
 {
   DBT data;
@@ -504,7 +504,6 @@ static void tags_cache_add(struct tags_cache *c, const char *file, DBT *key,
 
   debug("Adding/updating cache object");
 
-  time_t mod_time = get_mtime(file);
   time_t atime = time(nullptr);
 
   std::vector<char> serialized_cache_rec =
@@ -590,6 +589,9 @@ static std::unique_ptr<file_tags> db_read_add(struct tags_cache *c,
 
   assert(c->db != nullptr);
 
+  const time_t mod_time = get_mtime(file);
+  const time_t read_time = time(nullptr);
+
   ret = c->db->get(c->db, nullptr, key, serialized_cache_rec, 0);
   if (ret && ret != DB_NOTFOUND)
   {
@@ -606,9 +608,7 @@ static std::unique_ptr<file_tags> db_read_add(struct tags_cache *c,
     if (cache_record_deserialize(&rec, static_cast<const char *>(serialized_cache_rec->data),
                                  serialized_cache_rec->size, 0))
     {
-      time_t curr_mtime = get_mtime(file);
-
-      if (rec.mod_time != curr_mtime)
+      if (rec.mod_time != mod_time)
       {
         debug("Tags in the cache are outdated");
         rec.tags.reset(); /* remove them and reread tags */
@@ -632,10 +632,13 @@ static std::unique_ptr<file_tags> db_read_add(struct tags_cache *c,
    * decoder can read at all, is not written to the cache: neither flag is
    * part of the serialized record, so caching would drop it on the next
    * run. Re-detecting costs a single header read (plus one failed open
-   * for unreadable files) and only ever happens for such files. */
-  if (tags->real_format.empty() && !tags->unreadable)
+   * for unreadable files) and only ever happens for such files.
+   *
+   * Nor is a file modified in this very second: it may still be being
+   * written, and a later change could leave the same modification time. */
+  if (tags->real_format.empty() && !tags->unreadable && mod_time != read_time)
   {
-    tags_cache_add(c, file, key, tags.get());
+    tags_cache_add(c, mod_time, key, tags.get());
   }
 
   return tags;
