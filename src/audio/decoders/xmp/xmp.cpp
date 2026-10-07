@@ -46,7 +46,7 @@ struct xmp_settings
   int interp = XMP_INTERP_LINEAR;
   int dsp = 0;       /* XMP_DSP_* flags */
   int amp = 0;       /* 0 = normal, 1 = x2, 2 = x4, 3 = x8 */
-  int loop = 0;      /* passed to xmp_play_buffer() */
+  int loop = 1;      /* passes to play, 0 = no end */
   int channels = 2;
   int bits = 16;
 };
@@ -491,7 +491,7 @@ public:
 
         g_settings.dsp = options_get_bool("XMP_LowPassFilter") ? XMP_DSP_ALL : 0;
         g_settings.amp = options_get_int("XMP_Amplification");
-        g_settings.loop = options_get_int("XMP_LoopCount") != 0 ? 1 : 0;
+        g_settings.loop = options_get_int("XMP_LoopCount") != 0 ? 0 : 1;
 
         debug("libxmp %s: %dHz %dch %dbit interp=%d dsp=%d amp=%d loop=%d",
               xmp_version, g_settings.frequency, g_settings.channels,

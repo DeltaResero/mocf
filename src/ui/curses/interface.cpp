@@ -221,6 +221,7 @@ private:
     std::vector<std::string> dir_subdirs;
     std::vector<std::string> dir_playlists;
     time_t dir_read_time = 0;
+    bool dir_changed = false; /* on disk, since it was read */
     enum sort_order dir_order = SORT_FILE_NAME;
     std::queue<Event> events;
     std::string cwd;
@@ -666,22 +667,34 @@ private:
         dirs.reserve(FILES_LIST_INIT_SIZE);
         playlists.reserve(FILES_LIST_INIT_SIZE);
 
-        if (!read_directory(new_dir, dirs, playlists, &new_dir_plist)) {
+#ifdef HAVE_SYS_INOTIFY_H
+        /* Watch it before reading it, so that no change is missed. */
+        int new_wd = inotify_wd;
+        if (!reload && inotify_fd >= 0) {
+            new_wd = inotify_add_watch(inotify_fd, new_dir, IN_MODIFY | IN_CREATE | IN_DELETE);
+        }
+        int old_wd = inotify_wd;
+#endif
+
+        bool read_ok = read_directory(new_dir, dirs, playlists, &new_dir_plist);
+
+#ifdef HAVE_SYS_INOTIFY_H
+        if (read_ok) inotify_wd = new_wd;
+        else old_wd = new_wd;
+        if (old_wd >= 0 && old_wd != inotify_wd) inotify_rm_watch(inotify_fd, old_wd);
+#endif
+
+        if (!read_ok) {
             iface_set_status("");
             return 0;
         }
 
         if (reload) keep_tags(&new_dir_plist);
         dir_read_time = read_time;
+        dir_changed = false;
         dir_plist = std::move(new_dir_plist);
         dir_subdirs = std::move(dirs);
         dir_playlists = std::move(playlists);
-
-#ifdef HAVE_SYS_INOTIFY_H
-        if (!reload && inotify_wd >= 0) {
-            inotify_rm_watch(inotify_fd, inotify_wd);
-        }
-#endif
 
         if (dir) cwd = dir;
 
@@ -692,21 +705,16 @@ private:
 
         if (reload) {
             iface_update_dir_content(IFACE_MENU_DIR, &dir_plist, dir_subdirs, dir_playlists);
-            iface_show_num_files(static_cast<int>(plist_count(&dir_plist) + dir_subdirs.size() + dir_playlists.size()));
+            iface_show_num_files(static_cast<int>(iface_in_plist_menu() ? plist_count(&playlist) : plist_count(&dir_plist) + dir_subdirs.size() + dir_playlists.size()));
         } else {
             iface_set_dir_content(IFACE_MENU_DIR, &dir_plist, dir_subdirs, dir_playlists);
-#ifdef HAVE_SYS_INOTIFY_H
-            if (inotify_fd >= 0) {
-                inotify_wd = inotify_add_watch(inotify_fd, new_dir, IN_MODIFY | IN_CREATE | IN_DELETE);
-            }
-#endif
         }
         if (going_up) iface_set_curr_item_title(last_dir.c_str());
 
         iface_set_title(IFACE_MENU_DIR, cwd.c_str());
         iface_update_queue_positions(&queue, nullptr, &dir_plist, nullptr);
 
-        if (iface_in_plist_menu()) iface_switch_to_dir();
+        if (!reload && iface_in_plist_menu()) iface_switch_to_dir();
 
         return 1;
     }
@@ -1082,8 +1090,32 @@ private:
         iface_set_status((std::string("Sort: ") + name).c_str());
     }
 
+#ifdef HAVE_SYS_INOTIFY_H
+    /* Has the current folder changed?  Leaving one sends an event as well. */
+    bool read_dir_events() {
+        alignas(inotify_event) char buf[4096];
+        ssize_t len = read(inotify_fd, buf, sizeof(buf));
+        if (len < 0) logit("inotify read failed: %s", xstrerror(errno).c_str());
+
+        bool changed = false;
+        for (ssize_t i = 0; i < len;) {
+            const auto *event = reinterpret_cast<const inotify_event *>(buf + i);
+            if (event->wd == inotify_wd || (event->mask & IN_Q_OVERFLOW)) changed = true;
+            i += static_cast<ssize_t>(sizeof(*event) + event->len);
+        }
+        return changed;
+    }
+#endif
+
     void reread_dir() {
-        while (go_to_dir(nullptr, 1) == 0) go_dir_up();
+        if (go_to_dir(nullptr, 1)) return;
+
+        /* It's gone, so go to the nearest folder above it that isn't. */
+        const bool in_plist = iface_in_plist_menu();
+        std::string dir = cwd;
+        do dir = dir_up(dir);
+        while (!go_to_dir(dir.c_str(), 0) && dir.size() > 1);
+        if (in_plist) iface_switch_to_plist();
     }
 
     void cmd_clear_playlist() { clear_playlist(); }
@@ -1631,6 +1663,8 @@ public:
 #endif
 
             dequeue_events();
+            /* A search has the list to itself until it's over. */
+            if (dir_changed && !iface_in_entry()) reread_dir();
             /* The last of the tags needed for sorting may have come in. */
             if (dir_order != get_sort_order() && !cwd.empty() && !iface_in_entry() && dir_tags_ready()) resort_dir();
 #ifdef HAVE_SYS_INOTIFY_H
@@ -1662,13 +1696,7 @@ public:
                     if (FD_ISSET(engine_event_queue_fd(g_engine_eq), &fds)) get_and_handle_event();
                     do_silent_seek();
 #ifdef HAVE_SYS_INOTIFY_H
-                    if (FD_ISSET(inotify_fd, &fds)) {
-                        char dummy[4096];
-                        if (read(inotify_fd, dummy, sizeof(dummy)) < 0) {
-                            logit("inotify read failed: %s", xstrerror(errno).c_str());
-                        }
-                        reread_dir();
-                    }
+                    if (FD_ISSET(inotify_fd, &fds) && read_dir_events()) dir_changed = true;
 #endif
                 }
             } else if (user_wants_interrupt()) {
