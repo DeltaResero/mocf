@@ -75,6 +75,7 @@ search_menu           = g /
 toggle_read_tags      = f
 toggle_show_time      = ^t
 toggle_show_format    = ^f
+toggle_sort           = o
 toggle_menu           = TAB
 toggle_layout         = l
 toggle_hidden_files   = H

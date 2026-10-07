@@ -18,6 +18,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
+#include <cwctype>
 #include <optional>
 #include <algorithm>
 #include <dirent.h>
@@ -728,6 +730,53 @@ time_t get_mtime(const char *file)
   }
 
   return static_cast<time_t>(-1);
+}
+
+/* Does a name start with something other than a letter or a digit?  One which
+ * isn't valid in this locale is taken to start with a letter. */
+static bool starts_with_symbol(const std::string &name)
+{
+  wchar_t first;
+  std::mbstate_t state{};
+  size_t rc = std::mbrtowc(&first, name.data(), name.size(), &state);
+
+  return rc <= name.size() && !std::iswalnum(first);
+}
+
+/* Order two names as the locale does, but with symbols first. */
+int compare_names(const std::string &a, const std::string &b)
+{
+  bool symbol = starts_with_symbol(a);
+
+  if (symbol != starts_with_symbol(b))
+  {
+    return symbol ? -1 : 1;
+  }
+
+  int rc = strcoll(a.c_str(), b.c_str());
+
+  /* The locale can treat different names as equal. */
+  return rc != 0 ? rc : a.compare(b);
+}
+
+/* Order two paths folder by folder, so that a folder's files stay together. */
+int compare_paths(const std::string &a, const std::string &b)
+{
+  size_t name = 0; /* start of the first name that differs */
+
+  for (size_t i = 0; i < std::min(a.size(), b.size()) && a[i] == b[i]; i++)
+  {
+    if (a[i] == '/')
+    {
+      name = i + 1;
+    }
+  }
+
+  int rc = compare_names(a.substr(name, a.find('/', name) - name),
+                         b.substr(name, b.find('/', name) - name));
+
+  /* One path can be the beginning of the other. */
+  return rc != 0 ? rc : a.compare(b);
 }
 
 /* Convert file path to absolute path */

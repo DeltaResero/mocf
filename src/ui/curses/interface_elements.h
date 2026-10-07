@@ -115,6 +115,7 @@
   void iface_set_option_state(const char *name, const bool value);
   void iface_set_mixer_name(const char *name);
   void iface_set_status(const char *msg);
+  void iface_show_num_files(const int num);
   void iface_set_dir_content(const enum iface_menu iface_menu,
                              const struct plist *files,
                              const std::vector<std::string> &dirs,

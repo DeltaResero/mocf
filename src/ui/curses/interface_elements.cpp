@@ -2002,9 +2002,12 @@ static void main_win_update_dir_content(struct main_win *w,
   m = find_side_menu(w,
                      iface_menu == IFACE_MENU_DIR ? MENU_DIR : MENU_PLAYLIST);
 
+  std::string selected = side_menu_get_curr_file(m);
   side_menu_get_state(m, &ms);
   side_menu_make_list_content(m, files, dirs, playlists, 1);
   side_menu_set_state(m, &ms);
+  /* Other files may have moved the selected one to another row. */
+  menu_setcurritem_file(m->menu.list.main.get(), selected.c_str());
   if (!w->curr_file.empty())
   {
     side_menu_mark_file(m, w->curr_file.c_str());
@@ -4154,7 +4157,7 @@ void iface_set_files_in_queue(const int num)
   }
 }
 
-static void iface_show_num_files(const int num)
+void iface_show_num_files(const int num)
 {
   char str[20];
 
@@ -4256,12 +4259,8 @@ void iface_update_dir_content(const enum iface_menu iface_menu,
                               const std::vector<std::string> &playlists)
 {
   main_win_update_dir_content(&main_win, iface_menu, files, dirs, playlists);
-  info_win_set_files_time(&info_win,
-                          main_win_get_files_time(&main_win, iface_menu),
-                          main_win_is_time_for_all(&main_win, iface_menu));
-
-  iface_show_num_files(static_cast<int>(plist_count(files) + dirs.size() +
-                                        playlists.size()));
+  info_win_set_files_time(&info_win, main_win_get_curr_files_time(&main_win),
+                          main_win_is_curr_time_for_all(&main_win));
 
   iface_refresh_screen();
 }

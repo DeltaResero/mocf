@@ -95,6 +95,14 @@
     }
   };
 
+  /* Orders plist_sort() can put a list in, as chosen by the Sort option. */
+  enum sort_order
+  {
+    SORT_FILE_NAME,
+    SORT_DATE,
+    SORT_TRACK
+  };
+
   struct plist
   {
     int not_deleted      = 0;
@@ -102,12 +110,7 @@
     int total_time       = 0;
     int items_with_time  = 0;
 
-    struct StrCollCompare {
-      bool operator()(const std::string& a, const std::string& b) const {
-        return strcoll(a.c_str(), b.c_str()) < 0;
-      }
-    };
-    std::map<std::string, int, StrCollCompare> search_tree;
+    std::map<std::string, int> search_tree;
 
     plist();
     ~plist() = default;
@@ -120,7 +123,7 @@
   int plist_prev(struct plist *plist, int num);
   void plist_clear(struct plist *plist);
   void plist_delete(struct plist *plist, const int num);
-  void plist_sort_fname(struct plist *plist);
+  void plist_sort(struct plist *plist, const enum sort_order order);
   int plist_find_fname(struct plist *plist, const char *file);
   void tags_update(struct file_tags *dst, struct file_tags *src, int move);
   std::string build_title_with_format(const struct file_tags *tags, const char *fmt);

@@ -88,7 +88,10 @@
 # proportion to the value of this option.
 #CircularLogSize = 0
 
-# How to sort?  FileName is the option's only value for now.
+# How to sort files and folders?  FileName goes by name and Date puts the
+# most recently changed first.  Track goes by album and track number, once
+# the tags of all the files have been read.  Folders added to the playlist
+# are sorted the same way.
 #Sort = FileName
 
 # Show errors in the streams (for example, broken frames in MP3 files)?

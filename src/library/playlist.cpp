@@ -214,35 +214,63 @@ void plist_clear(struct plist *plist)
   plist->items_with_time = 0;
 }
 
-/* Sort the playlist by file names. */
-void plist_sort_fname(struct plist *plist)
+/* Order two files by folder, album, track number and name. */
+static bool track_less(const plist_item &a, const plist_item &b)
 {
-  int n;
+  static const file_tags no_tags{};
+  const file_tags &tags_a = a.tags ? *a.tags : no_tags;
+  const file_tags &tags_b = b.tags ? *b.tags : no_tags;
+  const std::string dir_a = a.file.substr(0, a.file.rfind('/'));
+  const std::string dir_b = b.file.substr(0, b.file.rfind('/'));
 
-  if (plist_count(plist) == 0)
+  if (dir_a != dir_b)
   {
-    return;
+    return compare_paths(dir_a, dir_b) < 0;
   }
 
-  std::vector<plist_item> sorted;
-  sorted.reserve(plist_count(plist));
-
-  for (const auto& pair : plist->search_tree)
+  /* Files without an album or a track number go after those with one. */
+  if (tags_a.album != tags_b.album)
   {
-    if (!plist_deleted(plist, pair.second))
-    {
-      sorted.push_back(std::move(plist->items[pair.second]));
-    }
+    return tags_b.album.empty() ||
+           (!tags_a.album.empty() &&
+            compare_names(tags_a.album, tags_b.album) < 0);
   }
 
-  n = static_cast<int>(sorted.size());
+  if (tags_a.track != tags_b.track)
+  {
+    return tags_b.track == -1 ||
+           (tags_a.track != -1 && tags_a.track < tags_b.track);
+  }
+
+  return compare_paths(a.file, b.file) < 0;
+}
+
+/* Put the playlist in the given order. */
+void plist_sort(struct plist *plist, const enum sort_order order)
+{
+  std::erase_if(plist->items,
+                [](const plist_item &item) { return item.deleted; });
+  std::sort(plist->items.begin(), plist->items.end(),
+            [order](const plist_item &a, const plist_item &b)
+            {
+              if (order == SORT_TRACK)
+              {
+                return track_less(a, b);
+              }
+              if (order == SORT_DATE && a.mtime != b.mtime)
+              {
+                return a.mtime > b.mtime;
+              }
+              return compare_paths(a.file, b.file) < 0;
+            });
+
+  plist->not_deleted = static_cast<int>(plist->items.size());
   plist->search_tree.clear();
   plist->total_time = 0;
   plist->items_with_time = 0;
 
-  for (int i = 0; i < n; i++)
+  for (int i = 0; i < plist->not_deleted; i++)
   {
-    plist->items[i] = std::move(sorted[i]);
     plist->search_tree[plist->items[i].file] = i;
 
     if (plist->items[i].tags && plist->items[i].tags->time != -1)
@@ -251,9 +279,6 @@ void plist_sort_fname(struct plist *plist)
       plist->items_with_time++;
     }
   }
-  plist->items.resize(n);
-
-  plist->not_deleted = n;
 }
 
 /* Find an item in the list.  Return the index or -1 if not found. */
