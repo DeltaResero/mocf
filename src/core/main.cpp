@@ -109,7 +109,18 @@ static void *server_thread_func(void *arg)
 {
   std::unique_ptr<server_thread_args> args(
       static_cast<server_thread_args *>(arg));
-  server_init(args->eq);
+
+  try
+  {
+    server_init(args->eq);
+  }
+  catch (const FatalException &)
+  {
+    /* Only the main thread can end the program. */
+    engine_signal_ready(std::current_exception());
+    return nullptr;
+  }
+
   server_loop();
   return nullptr;
 }
@@ -201,11 +212,11 @@ static void start_moc(const struct parameters *params, const std::vector<std::st
 
   xsignal(SIGPIPE, SIG_IGN);
 
-  /* Block until the engine thread has finished initialising. */
-  engine_wait_ready();
-
   {
     engine_stopper stopper{server_thread};
+
+    /* Block until the engine thread has finished initialising. */
+    engine_wait_ready();
 
     init_interface(eq, args);
     log_circular_start();

@@ -13,6 +13,7 @@
 
 #include "core/protocol.h"
 #include "library/playlist.h"
+#include <exception>
 #include <memory>
 #include <queue>
 
@@ -45,11 +46,12 @@
    * Engine lifecycle
    * ----------------------------------------------------------------------- */
 
-  /* Called from the engine thread once server_init() finishes. */
-  void engine_signal_ready(void);
+  /* Called from the engine thread once server_init() finishes, with the
+   * exception if it failed. */
+  void engine_signal_ready(std::exception_ptr error = nullptr);
 
   /* Called from the main (UI) thread before init_interface(): blocks until
-   * engine_signal_ready() has been called. */
+   * engine_signal_ready() has been called.  Throws what it was given. */
   void engine_wait_ready(void);
 
   /* Called from interface_end() to ask the engine thread to quit. */

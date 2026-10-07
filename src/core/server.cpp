@@ -162,14 +162,16 @@ void engine_event_queue_wait_flush(struct engine_event_queue *eq,
 static std::mutex ready_mtx;
 static std::condition_variable ready_cond;
 static bool engine_ready_flag = false;
+static std::exception_ptr engine_start_error;
 
 static std::mutex quit_mtx;
 static std::condition_variable quit_cond;
 static std::atomic<bool> server_quit{false};
 
-void engine_signal_ready(void)
+void engine_signal_ready(std::exception_ptr error)
 {
   std::lock_guard<std::mutex> lock(ready_mtx);
+  engine_start_error = std::move(error);
   engine_ready_flag = true;
   ready_cond.notify_all();
 }
@@ -178,6 +180,7 @@ void engine_wait_ready(void)
 {
   std::unique_lock<std::mutex> lock(ready_mtx);
   ready_cond.wait(lock, []{ return engine_ready_flag; });
+  if (engine_start_error) std::rethrow_exception(engine_start_error);
 }
 
 void engine_quit(void)
