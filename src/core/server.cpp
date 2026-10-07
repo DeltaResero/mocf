@@ -296,12 +296,18 @@ static void run_extern_cmd(const char *event)
     std::string command_str = command;
     char *args[2] = {command_str.data(), nullptr};
 
+    if (access(command, X_OK) == -1)
+    {
+      error("Can't run %s command '%s': %s", event, command, xstrerror(errno).c_str());
+      return;
+    }
+
     switch (fork())
     {
       case 0:
         execve(command_str.c_str(), args, environ);
-        fatal("Error when running %s command '%s': %s", event, command_str.c_str(),
-              xstrerror(errno).c_str());
+        /* Only leave: this is a copy of mocf which shares its terminal. */
+        _exit(127);
       case -1:
       {
         std::string err = xstrerror(errno);
