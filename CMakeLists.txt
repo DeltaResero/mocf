@@ -72,7 +72,6 @@ option(WITH_JACK "Enable JACK support" OFF)
 
 # Decoder options
 option(WITH_MP3 "Enable MP3 support (libmad)" ON)
-option(WITH_MPG123 "Enable MPG123 support" ON)
 option(WITH_AAC "Enable AAC support" ON)
 option(WITH_VORBIS "Enable Ogg Vorbis support" ON)
 option(WITH_OPUS "Enable Opus support" ON)

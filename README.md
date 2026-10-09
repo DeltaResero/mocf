@@ -43,7 +43,7 @@ This project uses the **CMake** build system.
 * **Required Libraries:** libpopt, ncurses, pthreads, zlib
 * **Optional Libraries:** PulseAudio, ALSA, JACK, OSS, SNDIO,
     libsamplerate, libmagic, ffmpeg/libav.
-* **Decoder Libraries:** libmad, libmpg123, libfaad2, libvorbis, opusfile,
+* **Decoder Libraries:** libmad, libfaad2, libvorbis, opusfile,
     libflac, libmpcdec, libwavpack, libsndfile, libxmp, libspeex,
     libsidplayfp (>= 3.0, for the lightweight SIDLite builder).
 
@@ -86,7 +86,6 @@ You can configure the build by passing `-DOPTION=ON/OFF` to cmake.
 |---------------------|------------------------------|--------------------------|
 | `WITH_FFMPEG`       | Enable ffmpeg/libav support  | `OFF`                    |
 | `WITH_MP3`          | Enable MP3 support (libmad)  | `ON`                     |
-| `WITH_MPG123`       | Enable MPG123 support        | `ON`                     |
 | `WITH_AAC`          | Enable AAC support           | `ON`                     |
 | `WITH_VORBIS`       | Enable Ogg Vorbis support    | `ON`                     |
 | `WITH_OPUS`         | Enable Opus support          | `ON`                     |

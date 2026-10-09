@@ -163,21 +163,6 @@ if(WITH_WMA)
     wma/wmadata.h)
 endif()
 
-# MPG123 decoder
-if(WITH_MPG123)
-  pkg_check_modules(MPG123 libmpg123>=1.14)
-  if(MPG123_FOUND)
-    add_decoder_plugin(
-      mpg123
-      SOURCES
-      mpg123/mpg123.cpp
-      LIBRARIES
-      ${MPG123_LIBRARIES}
-      INCLUDE_DIRS
-      ${MPG123_INCLUDE_DIRS})
-  endif()
-endif()
-
 # AAC decoder (libfaad2)
 if(WITH_AAC)
   check_library_exists(faad NeAACDecInit "" HAVE_LIBFAAD)
