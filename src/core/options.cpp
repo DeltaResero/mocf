@@ -418,7 +418,7 @@ void options_init()
   add_bool("ForceShufflePlaylistOnly", false);
   add_bool("AutoNext", true);
   add_str("FormatString", "%(n:%n :)%(a:%a - :)%(t:%t:)%(A: \\(%A\\):)", check_true);
-  add_int("InputBuffer", 512, check_range, {32, INT_MAX});
+  add_int("InputBuffer", 256, check_range, {32, INT_MAX});
   add_int("OutputBuffer", 128, check_range, {128, INT_MAX});
 
 #ifdef OPENBSD

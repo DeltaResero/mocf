@@ -124,7 +124,7 @@
 #FormatString = "%(n:%n :)%(a:%a - :)%(t:%t:)%(A: \(%A\):)"
 
 # Input and output buffer sizes (in kilobytes).
-#InputBuffer = 512                  # Minimum value is 32KB
+#InputBuffer = 256                  # Minimum value is 32KB
 #OutputBuffer = 128                 # Minimum value is 128KB
 
 # Sound driver - ALSA, JACK, OSS, PULSE, SNDIO, or null
