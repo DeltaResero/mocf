@@ -122,6 +122,8 @@ endif()
 # Required Packages
 find_package(Threads REQUIRED)
 find_package(Curses REQUIRED)
+# Forms are not used, so don't load the library for them.
+list(FILTER CURSES_LIBRARIES EXCLUDE REGEX "form")
 find_package(Iconv REQUIRED)
 find_package(PkgConfig REQUIRED)
 find_package(ZLIB REQUIRED)
