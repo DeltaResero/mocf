@@ -27,6 +27,7 @@
 
 #include "core/common.h"
 #include "core/log.h"
+#include "audio/ape_tags.h"
 #include "audio/decoder.h"
 #include "io/io.h"
 #include "audio/audio.h"
@@ -2113,6 +2114,7 @@ static int ape_decode(void *prv_data, char *buf, int buf_len,
 
 static void ape_info(const char *file_name, struct file_tags *info, const int tags_sel)
 {
+  if (tags_sel & TAGS_COMMENTS) read_ape_tags(file_name, info);
   if (!(tags_sel & TAGS_TIME)) return;
 
   auto data = std::make_unique<struct ape_data>();
