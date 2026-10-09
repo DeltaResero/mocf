@@ -15,6 +15,8 @@
 #include <memory>
 #include <string>
 
+#include "utils/shared_string.h"
+
   /** Sound format and endianness flags.
    *
    * Sound format bits. Only one format bit can be set at a time, the
@@ -163,7 +165,7 @@
   int audio_get_time();
   int audio_get_state();
   int audio_get_prev_state();
-  void audio_plist_add(const char *file);
+  void audio_plist_add(const SharedString &file);
   void audio_plist_clear();
   void audio_plist_set(const struct plist &new_plist);
   std::string audio_get_sname();

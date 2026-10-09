@@ -24,6 +24,7 @@
 #include <cstring>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <algorithm>
@@ -99,7 +100,7 @@ plist::plist()
 
 /* Create a new playlist item with empty fields. */
 /* Add a file to the list. Return the index of the item. */
-int plist_add(struct plist *plist, const char *file_name)
+int plist_add(struct plist *plist, const SharedString &file)
 {
   assert(plist != nullptr);
 
@@ -108,16 +109,12 @@ int plist_add(struct plist *plist, const char *file_name)
   plist->items.emplace_back();
   plist_item &item = plist->items.back();
 
-  item.file      = file_name ? file_name : "";
-  item.type      = file_name ? file_type(file_name) : F_OTHER;
-  item.deleted   = 0;
-  item.tags      = nullptr;
-  item.mtime     = file_name ? get_mtime(file_name) : static_cast<time_t>(-1);
-  item.queue_pos = 0;
-
-  if (file_name)
+  if (!file.empty())
   {
-    plist->search_tree[file_name] = new_idx;
+    item.file = file;
+    item.type = file_type(file.c_str());
+    item.mtime = get_mtime(file.c_str());
+    plist->search_tree[file] = new_idx;
   }
 
   plist->not_deleted++;
@@ -130,7 +127,6 @@ void plist_item_copy(struct plist_item *dst, const struct plist_item *src)
 {
   dst->file       = src->file;
   dst->type       = src->type;
-  dst->title_file = src->title_file;
   dst->title_tags = src->title_tags;
   dst->mtime      = src->mtime;
   dst->queue_pos  = src->queue_pos;
@@ -158,7 +154,7 @@ std::string plist_get_file(const struct plist *plist, int i)
 
   if (i < static_cast<int>(plist->items.size()))
   {
-    return plist->items[i].file;
+    return plist->items[i].file.str();
   }
 
   return {};
@@ -220,8 +216,10 @@ static bool track_less(const plist_item &a, const plist_item &b)
   static const file_tags no_tags{};
   const file_tags &tags_a = a.tags ? *a.tags : no_tags;
   const file_tags &tags_b = b.tags ? *b.tags : no_tags;
-  const std::string dir_a = a.file.substr(0, a.file.rfind('/'));
-  const std::string dir_b = b.file.substr(0, b.file.rfind('/'));
+  const std::string_view file_a = a.file;
+  const std::string_view file_b = b.file;
+  const std::string_view dir_a = file_a.substr(0, file_a.rfind('/'));
+  const std::string_view dir_b = file_b.substr(0, file_b.rfind('/'));
 
   if (dir_a != dir_b)
   {
@@ -242,7 +240,7 @@ static bool track_less(const plist_item &a, const plist_item &b)
            (tags_a.track != -1 && tags_a.track < tags_b.track);
   }
 
-  return compare_paths(a.file, b.file) < 0;
+  return compare_paths(file_a, file_b) < 0;
 }
 
 /* Put the playlist in the given order. */
@@ -287,7 +285,7 @@ int plist_find_fname(struct plist *plist, const char *file)
   assert(plist != nullptr);
   assert(file != nullptr);
 
-  auto it = plist->search_tree.find(file);
+  auto it = plist->search_tree.find(std::string_view(file));
 
   if (it == plist->search_tree.end())
   {
@@ -558,7 +556,7 @@ std::string build_title(const struct file_tags *tags)
 /* Copy the item to the playlist. Return the index of the added item. */
 int plist_add_from_item(struct plist *plist, const struct plist_item *item)
 {
-  int pos = plist_add(plist, item->file.c_str());
+  int pos = plist_add(plist, item->file);
 
   plist_item_copy(&plist->items[pos], item);
 
@@ -579,19 +577,13 @@ void plist_delete(struct plist *plist, const int num)
 
   if (num < static_cast<int>(plist->items.size()))
   {
-    /* Free every field except the file, it is needed in deleted items. */
-    std::string file = std::move(plist->items[num].file);
-
     if (plist->items[num].tags && plist->items[num].tags->time != -1)
     {
       plist->total_time -= plist->items[num].tags->time;
       plist->items_with_time--;
     }
 
-    plist->items[num].file = std::move(file);
-
     plist->items[num].deleted = 1;
-
     plist->not_deleted--;
   }
 }
@@ -612,19 +604,12 @@ void plist_set_title_tags(struct plist *plist, const int num, const char *title)
   plist->items[num].title_tags = title ? title : "";
 }
 
-/* Set file title of an item. */
-void plist_set_title_file(struct plist *plist, const int num, const char *title)
-{
-  assert(in_range(num, plist->items.size()));
-
-  plist->items[num].title_file = title ? title : "";
-}
-
 /* Set file for an item. */
-void plist_set_file(struct plist *plist, const int num, const char *file)
+void plist_set_file(struct plist *plist, const int num,
+                    const SharedString &file)
 {
   assert(in_range(num, plist->items.size()));
-  assert(file != nullptr);
+  assert(!file.empty());
 
   if (!plist->items[num].file.empty())
   {
@@ -632,8 +617,8 @@ void plist_set_file(struct plist *plist, const int num, const char *file)
   }
 
   plist->items[num].file = file;
-  plist->items[num].type = file_type(file);
-  plist->items[num].mtime = get_mtime(file);
+  plist->items[num].type = file_type(file.c_str());
+  plist->items[num].mtime = get_mtime(file.c_str());
   plist->search_tree[file] = num;
 }
 
@@ -890,8 +875,8 @@ std::unique_ptr<struct file_tags> plist_get_tags(const struct plist *plist,
 /* Swap two files on the playlist. */
 void plist_swap_files(struct plist *plist, const char *file1, const char *file2)
 {
-  auto it1 = plist->search_tree.find(file1);
-  auto it2 = plist->search_tree.find(file2);
+  auto it1 = plist->search_tree.find(std::string_view(file1));
+  auto it2 = plist->search_tree.find(std::string_view(file2));
 
   if (it1 != plist->search_tree.end() && it2 != plist->search_tree.end())
   {

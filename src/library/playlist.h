@@ -18,6 +18,8 @@
 #include <memory>
 #include <map>
 
+#include "utils/shared_string.h"
+
   /* Flags for the info decoder function. */
   enum tags_select
   {
@@ -57,9 +59,8 @@
 
   struct plist_item
   {
-    std::string file;
+    SharedString file;
     enum file_type type    = F_OTHER; /* type of the file */
-    std::string title_file;           /* title based on the file name */
     std::string title_tags;           /* title based on the tags */
     std::unique_ptr<struct file_tags> tags;
     short deleted          = 0;
@@ -71,8 +72,7 @@
     plist_item &operator=(plist_item &&) noexcept = default;
 
     plist_item(const plist_item &src)
-      : file(src.file), type(src.type), title_file(src.title_file),
-        title_tags(src.title_tags),
+      : file(src.file), type(src.type), title_tags(src.title_tags),
         tags(src.tags ? std::make_unique<file_tags>(*src.tags) : nullptr),
         deleted(src.deleted), mtime(src.mtime), queue_pos(src.queue_pos)
     {
@@ -84,7 +84,6 @@
       {
         file = src.file;
         type = src.type;
-        title_file = src.title_file;
         title_tags = src.title_tags;
         tags = src.tags ? std::make_unique<file_tags>(*src.tags) : nullptr;
         deleted = src.deleted;
@@ -110,13 +109,13 @@
     int total_time       = 0;
     int items_with_time  = 0;
 
-    std::map<std::string, int> search_tree;
+    std::map<SharedString, int, std::less<>> search_tree;
 
     plist();
     ~plist() = default;
   };
 
-  int plist_add(struct plist *plist, const char *file_name);
+  int plist_add(struct plist *plist, const SharedString &file);
   int plist_add_from_item(struct plist *plist, const struct plist_item *item);
   std::string plist_get_file(const struct plist *plist, int i);
   int plist_next(struct plist *plist, int num);
@@ -131,9 +130,8 @@
   int plist_count(const struct plist *plist);
   void plist_set_title_tags(struct plist *plist, const int num,
                             const char *title);
-  void plist_set_title_file(struct plist *plist, const int num,
-                            const char *title);
-  void plist_set_file(struct plist *plist, const int num, const char *file);
+  void plist_set_file(struct plist *plist, const int num,
+                      const SharedString &file);
   int plist_deleted(const struct plist *plist, const int num);
   void plist_cat(struct plist *a, struct plist *b);
   void update_file(struct plist_item *item);

@@ -362,9 +362,6 @@ private:
         plist_set_tags(p, num, tags);
         if (!p->items[num].title_tags.empty()) p->items[num].title_tags.clear();
         make_tags_title(p, num);
-        if (options_get_bool("ReadTags") && p->items[num].title_tags.empty()) {
-            if (p->items[num].title_file.empty()) make_file_title(p, num, options_get_bool("HideFileExtension"));
-        }
     }
 
     void ev_file_tags(const tag_ev_response *data) {
@@ -698,7 +695,6 @@ private:
 
         if (dir) cwd = dir;
 
-        switch_titles_file(&dir_plist);
         sort_dir();
 
         ask_for_tags(&dir_plist, get_tags_setting() | get_sort_tags());
@@ -850,7 +846,6 @@ private:
         }
 
         if (plist_count(&playlist)) {
-            switch_titles_file(&playlist);
             ask_for_tags(&playlist, get_tags_setting());
             iface_set_dir_content(IFACE_MENU_PLIST, &playlist, {}, {});
             iface_update_queue_positions(&queue, &playlist, nullptr, nullptr);
@@ -878,7 +873,7 @@ private:
     void send_playlist(plist *p, const int clear) {
         if (clear) audio_plist_clear();
         for (int i = 0; i < static_cast<int>(p->items.size()); i++) {
-            if (!plist_deleted(p, i)) audio_plist_add(p->items[i].file.c_str());
+            if (!plist_deleted(p, i)) audio_plist_add(p->items[i].file);
         }
     }
 
@@ -961,7 +956,6 @@ private:
         plist_remove_common_items(&p, &playlist);
         playlist_dirty = true;
 
-        switch_titles_file(&p);
         ask_for_tags(&p, get_tags_setting());
 
         for (int i = 0; i < static_cast<int>(p.items.size()); i++) {
@@ -1023,7 +1017,7 @@ private:
             added = plist_add_from_item(&playlist, item);
             iface_add_to_plist(&playlist, added);
 
-            if (engine_plist == &playlist) audio_plist_add(file.c_str());
+            if (engine_plist == &playlist) audio_plist_add(item->file);
             else playlist_dirty = true;
         } else {
             iface_error("The file is already on the playlist.");
@@ -1292,15 +1286,11 @@ private:
     void switch_read_tags() {
         if (options_get_bool("ReadTags")) {
             options_set_bool("ReadTags", false);
-            switch_titles_file(&dir_plist);
-            switch_titles_file(&playlist);
             iface_set_status("ReadTags: no");
         } else {
             options_set_bool("ReadTags", true);
             ask_for_tags(&dir_plist, TAGS_COMMENTS);
             ask_for_tags(&playlist, TAGS_COMMENTS);
-            switch_titles_tags(&dir_plist);
-            switch_titles_tags(&playlist);
             iface_set_status("ReadTags: yes");
         }
         update_iface_menu(IFACE_MENU_DIR, &dir_plist);

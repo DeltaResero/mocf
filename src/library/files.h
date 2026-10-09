@@ -16,6 +16,7 @@
 #include <optional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "library/playlist.h"
@@ -37,15 +38,12 @@
   int file_exists(const char *file);
   time_t get_mtime(const char *file);
   int compare_names(const std::string &a, const std::string &b);
-  int compare_paths(const std::string &a, const std::string &b);
+  int compare_paths(std::string_view a, std::string_view b);
   std::unique_ptr<struct file_tags> read_file_tags(
       const char *file, std::unique_ptr<struct file_tags> present_tags,
       const int tags_sel);
-  void switch_titles_file(struct plist *plist);
-  void switch_titles_tags(struct plist *plist);
   void make_tags_title(struct plist *plist, const int num);
-  void make_file_title(struct plist *plist, const int num,
-                       const bool hide_extension);
+  std::string file_title(const char *file);
   int is_dir(const char *file);
   int can_read_file(const char *file);
   std::string absolute_path(const char *path, const char *cwd);

@@ -153,7 +153,7 @@ static int plist_load_m3u(struct plist *plist, const char *fname,
       }
 
       after_extinf = 1;
-      last_added = plist_add(plist, nullptr);
+      last_added = plist_add(plist, {});
       plist_set_title_tags(plist, last_added, comma + 1);
 
       if (*time_text)
@@ -435,10 +435,9 @@ static int plist_load_pls(struct plist *plist, const char *fname,
 /* The playlist may have deleted items. */
 int plist_load(struct plist *plist, const char *fname, const char *cwd)
 {
-  int num, read_tags;
+  int num;
   const char *ext;
 
-  read_tags = options_get_bool("ReadTags");
   ext = ext_pos(fname);
 
   if (ext && !strcasecmp(ext, "pls"))
@@ -448,15 +447,6 @@ int plist_load(struct plist *plist, const char *fname, const char *cwd)
   else
   {
     num = plist_load_m3u(plist, fname, cwd);
-  }
-
-  if (read_tags)
-  {
-    switch_titles_tags(plist);
-  }
-  else
-  {
-    switch_titles_file(plist);
   }
 
   return num;
@@ -506,14 +496,14 @@ static int plist_save_m3u(struct plist *plist, const char *fname,
           ret = fprintf(
               file, "#EXTINF:%d,%s\r\n", plist->items[i].tags->time,
               (plist->items[i].title_tags.empty()
-                   ? plist->items[i].title_file
+                   ? file_title(plist->items[i].file.c_str())
                    : plist->items[i].title_tags)
                   .c_str());
         }
         else
         {
           ret = fprintf(file, "#EXTINF:%d,%s\r\n", 0,
-                        plist->items[i].title_file.c_str());
+                        file_title(plist->items[i].file.c_str()).c_str());
         }
       }
       else
@@ -574,7 +564,7 @@ int plist_save(struct plist *plist, const char *file, const bool save_tags)
     for (int i = 0; i < static_cast<int>(plist->items.size()); i++)
     {
       if (!plist_deleted(plist, i) &&
-          plist->items[i].file.compare(0, dir.size(), dir) != 0)
+          !std::string_view(plist->items[i].file).starts_with(dir))
       {
         debug("TG: relative paths in playlist disabled due to entry %d, file = "
               "%s",

@@ -1161,17 +1161,17 @@ int audio_get_state() { return state.load(); }
 
 int audio_get_prev_state() { return prev_state.load(); }
 
-void audio_plist_add(const char *file)
+void audio_plist_add(const SharedString &file)
 {
   std::lock_guard<std::mutex> lock(plist_mtx);
   plist_clear(&shuffled_plist);
-  if (plist_find_fname(&playlist, file) == -1)
+  if (plist_find_fname(&playlist, file.c_str()) == -1)
   {
     plist_add(&playlist, file);
   }
   else
   {
-    logit("Wanted to add a file already present: %s", file);
+    logit("Wanted to add a file already present: %s", file.c_str());
   }
 }
 

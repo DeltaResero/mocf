@@ -1113,7 +1113,7 @@ static int add_to_menu(struct menu *menu, const struct plist *plist,
   }
   else
   {
-    title = item->title_file;
+    title = file_title(item->file.c_str());
     if (!full_paths)
     {
       size_t slash = title.rfind('/');
@@ -1123,7 +1123,7 @@ static int add_to_menu(struct menu *menu, const struct plist *plist,
       }
     }
   }
-  added = menu_add(menu, title.c_str(), plist_file_type(plist, num), item->file.c_str());
+  added = menu_add(menu, title.c_str(), plist_file_type(plist, num), item->file);
 
   if (item->tags && item->tags->time != -1)
   {
@@ -1524,7 +1524,7 @@ static void update_menu_item(struct menu_item *mi, const struct plist *plist,
   }
   else
   {
-    title = item->title_file;
+    title = file_title(item->file.c_str());
     if (!full_path)
     {
       size_t slash = title.rfind('/');
