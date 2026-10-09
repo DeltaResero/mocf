@@ -1113,7 +1113,7 @@ static int add_to_menu(struct menu *menu, const struct plist *plist,
   }
   else
   {
-    title = item->title_file;
+    title = file_title(item->file.c_str());
     if (!full_paths)
     {
       size_t slash = title.rfind('/');
@@ -1123,7 +1123,7 @@ static int add_to_menu(struct menu *menu, const struct plist *plist,
       }
     }
   }
-  added = menu_add(menu, title.c_str(), plist_file_type(plist, num), item->file.c_str());
+  added = menu_add(menu, title.c_str(), plist_file_type(plist, num), item->file);
 
   if (item->tags && item->tags->time != -1)
   {
@@ -1524,7 +1524,7 @@ static void update_menu_item(struct menu_item *mi, const struct plist *plist,
   }
   else
   {
-    title = item->title_file;
+    title = file_title(item->file.c_str());
     if (!full_path)
     {
       size_t slash = title.rfind('/');
@@ -1911,9 +1911,15 @@ static void main_win_draw_help_screen(const struct main_win *w)
   }
 }
 
+/* While updates are held, changed items and the screen wait to be drawn. */
+static bool updates_held = false;
+static bool draw_pending = false;
+
 static void main_win_draw(struct main_win *w)
 {
   size_t ix;
+
+  draw_pending = false;
 
   if (w->in_help)
   {
@@ -2138,7 +2144,8 @@ static void main_win_update_item(struct main_win *w,
 
   if (side_menu_update_item(m, plist, n))
   {
-    main_win_draw(w);
+    if (updates_held) draw_pending = true;
+    else main_win_draw(w);
   }
 }
 
@@ -4099,6 +4106,8 @@ void windows_end()
 
 static void iface_refresh_screen()
 {
+  if (updates_held) return;
+
   /* We must do it in proper order to get the right cursor position. */
   if (iface_in_entry())
   {
@@ -4111,6 +4120,18 @@ static void iface_refresh_screen()
     wnoutrefresh(main_win.win);
   }
   doupdate();
+}
+
+/* Hold drawing while handling many events, then draw everything once. */
+void iface_hold_updates(const bool hold)
+{
+  updates_held = hold;
+
+  if (!hold)
+  {
+    if (draw_pending) main_win_draw(&main_win);
+    iface_refresh_screen();
+  }
 }
 
 /* Set state of the options displayed in the information window. */

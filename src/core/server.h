@@ -78,7 +78,8 @@
   void tags_change(void);
   void ctime_change(void);
   void status_msg(const char *msg);
-  void tags_response(const char *file, const struct file_tags *tags);
+  void tags_response(const SharedString &file,
+                     std::unique_ptr<struct file_tags> tags);
   void ev_audio_start(void);
   void ev_audio_stop(void);
   void server_queue_pop(const char *filename);
@@ -99,8 +100,7 @@
   /* -----------------------------------------------------------------------
    * Tags requests (UI→engine)
    * ----------------------------------------------------------------------- */
-  void engine_request_file_tags(const char *file, int tags_sel);
-  void engine_abort_tags_requests(const char *file);
+  void engine_request_file_tags(const SharedString &file, int tags_sel);
 
   /* -----------------------------------------------------------------------
    * Queue operations (UI→engine) — each fires the appropriate EV_QUEUE_*

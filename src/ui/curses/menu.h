@@ -62,7 +62,7 @@
     int attr_sel_marked;
 
     /* Associated file: */
-    std::string file;
+    SharedString file;
     enum file_type type;
 
     /* Additional information shown: */
@@ -98,7 +98,8 @@
     int info_attr_sel_marked;
     int number_items; /* display item number (position) */
 
-    std::map<std::string, struct menu_item*> search_tree; /* Map for searching by file name */
+    /* Map for searching by file name: */
+    std::map<SharedString, struct menu_item *, std::less<>> search_tree;
   };
 
   /* Menu state: relative (to the first item) positions of the top and selected
@@ -112,7 +113,8 @@
   struct menu *menu_new(WINDOW *win, const int posx, const int posy,
                         const int width, const int height);
   struct menu_item *menu_add(struct menu *menu, const char *title,
-                             const enum file_type type, const char *file);
+                             const enum file_type type,
+                             const SharedString &file);
 
   void menu_item_set_attr_normal(struct menu_item *mi, const int attr);
   void menu_item_set_attr_sel(struct menu_item *mi, const int attr);
@@ -152,7 +154,7 @@
   void menu_set_info_attr_sel_marked(struct menu *menu, const int attr);
   void menu_set_items_numbering(struct menu *menu, const int number);
   enum file_type menu_item_get_type(const struct menu_item *mi);
-  const std::string &menu_item_get_file(const struct menu_item *mi);
+  std::string menu_item_get_file(const struct menu_item *mi);
   struct menu_item *menu_curritem(struct menu *menu);
   void menu_item_set_title(struct menu_item *mi, const char *title);
   int menu_nitems(const struct menu *menu);

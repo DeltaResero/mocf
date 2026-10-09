@@ -265,7 +265,8 @@ struct menu *menu_new(WINDOW *win, const int posx, const int posy,
 }
 
 struct menu_item *menu_add(struct menu *menu, const char *title,
-                           const enum file_type type, const char *file)
+                           const enum file_type type,
+                           const SharedString &file)
 {
   assert(menu != nullptr);
   assert(title != nullptr);
@@ -274,7 +275,7 @@ struct menu_item *menu_add(struct menu *menu, const char *title,
 
   mi->title = title;
   mi->type = type;
-  mi->file = file ? file : "";
+  mi->file = file;
   mi->num = menu->items.size();
 
   mi->attr_normal = A_NORMAL;
@@ -291,7 +292,7 @@ struct menu_item *menu_add(struct menu *menu, const char *title,
   menu_item *raw_mi = mi.get();
   menu->items.push_back(std::move(mi));
 
-  if (file)
+  if (!file.empty())
   {
     menu->search_tree[file] = raw_mi;
   }
@@ -307,8 +308,7 @@ static struct menu_item *menu_add_from_item(struct menu *menu,
   assert(menu != nullptr);
   assert(mi != nullptr);
 
-  new_item = menu_add(menu, mi->title.c_str(), mi->type,
-                      mi->file.empty() ? nullptr : mi->file.c_str());
+  new_item = menu_add(menu, mi->title.c_str(), mi->type, mi->file);
 
   new_item->attr_normal = mi->attr_normal;
   new_item->attr_sel = mi->attr_sel;
@@ -690,11 +690,11 @@ enum file_type menu_item_get_type(const struct menu_item *mi)
   return mi->type;
 }
 
-const std::string &menu_item_get_file(const struct menu_item *mi)
+std::string menu_item_get_file(const struct menu_item *mi)
 {
   assert(mi != nullptr);
 
-  return mi->file;
+  return mi->file.str();
 }
 
 void menu_item_set_title(struct menu_item *mi, const char *title)
@@ -716,7 +716,7 @@ struct menu_item *menu_find(struct menu *menu, const char *fname)
   assert(menu != nullptr);
   assert(fname != nullptr);
 
-  auto it = menu->search_tree.find(fname);
+  auto it = menu->search_tree.find(std::string_view(fname));
   if (it == menu->search_tree.end())
   {
     return nullptr;

@@ -19,6 +19,7 @@
 #include <string>
 #include <memory>
 #include <algorithm>
+#include <bit>
 #include <vector>
 #include <FLAC/all.h>
 
@@ -30,13 +31,6 @@
 #include "core/server.h"
 #include "core/log.h"
 #include "io/io.h"
-
-#define MAX_SUPPORTED_CHANNELS 8
-
-#define SAMPLES_PER_WRITE 512
-#define SAMPLE_BUFFER_SIZE                                                     \
-  ((FLAC__MAX_BLOCK_SIZE + SAMPLES_PER_WRITE) * MAX_SUPPORTED_CHANNELS *       \
-   (32 / 8))
 
 class FlacDecoder : public AudioDecoder
 {
@@ -78,61 +72,52 @@ public:
   int get_avg_bitrate() override;
 };
 
-/* Convert FLAC big-endian data into PCM little-endian. */
+/* The whole bytes that hold a sample: there are 12 and 20 bit files too. */
+static unsigned int sample_bytes(unsigned int bits)
+{
+  return (bits + 7) / 8;
+}
+
+/* Interleave the channels, with samples in native byte order. */
+template <unsigned int BYTES>
+static void pack_samples(FLAC__byte *data, const FLAC__int32 *const input[],
+                         unsigned int wide_samples, unsigned int channels,
+                         unsigned int shift)
+{
+  for (unsigned int i = 0; i < wide_samples; i++)
+  {
+    for (unsigned int channel = 0; channel < channels; channel++)
+    {
+      const auto sample = static_cast<FLAC__uint32>(input[channel][i]) << shift;
+
+      for (unsigned int b = 0; b < BYTES; b++)
+      {
+        const unsigned int pos =
+            std::endian::native == std::endian::little ? b : BYTES - 1 - b;
+        data[pos] = static_cast<FLAC__byte>(sample >> (8 * b));
+      }
+      data += BYTES;
+    }
+  }
+}
+
 static size_t pack_pcm_signed(FLAC__byte *data,
                               const FLAC__int32 *const input[],
                               unsigned int wide_samples, unsigned int channels,
                               unsigned int bps)
 {
-  FLAC__byte *const start = data;
-  FLAC__int32 sample;
-  const FLAC__int32 *input_;
-  unsigned int samples, channel;
-  unsigned int bytes_per_sample;
-  unsigned int incr;
+  const unsigned int bytes = sample_bytes(bps);
+  const unsigned int shift = bytes * 8 - bps;
 
-  bytes_per_sample = bps / 8;
-  incr = bytes_per_sample * channels;
-
-  for (channel = 0; channel < channels; channel++)
+  switch (bytes)
   {
-    samples = wide_samples;
-    data = start + bytes_per_sample * channel;
-    input_ = input[channel];
-
-    while (samples--)
-    {
-      sample = *input_++;
-
-      switch (bps)
-      {
-        case 8:
-          data[0] = sample;
-          break;
-        case 16:
-          data[0] = static_cast<FLAC__byte>(sample >> 8);
-          data[1] = static_cast<FLAC__byte>(sample);
-          break;
-        case 24:
-          data[0] = static_cast<FLAC__byte>(sample >> 16);
-          data[1] = static_cast<FLAC__byte>(sample >> 8);
-          data[2] = static_cast<FLAC__byte>(sample);
-          break;
-        case 32:
-          data[0] = static_cast<FLAC__byte>(sample >> 24);
-          data[1] = static_cast<FLAC__byte>(sample >> 16);
-          data[2] = static_cast<FLAC__byte>(sample >> 8);
-          data[3] = static_cast<FLAC__byte>(sample);
-          break;
-      }
-
-      data += incr;
-    }
+    case 1: pack_samples<1>(data, input, wide_samples, channels, shift); break;
+    case 2: pack_samples<2>(data, input, wide_samples, channels, shift); break;
+    case 3: pack_samples<3>(data, input, wide_samples, channels, shift); break;
+    case 4: pack_samples<4>(data, input, wide_samples, channels, shift); break;
   }
 
-  debug("Converted %u bytes", wide_samples * channels * bytes_per_sample);
-
-  return wide_samples * channels * bytes_per_sample;
+  return static_cast<size_t>(wide_samples) * channels * bytes;
 }
 
 static FLAC__StreamDecoderWriteStatus
@@ -148,9 +133,18 @@ write_cb(const FLAC__StreamDecoder *unused ATTR_UNUSED,
     return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
   }
 
-  if (data->sample_buffer.empty())
+  /* The rest of the decoder relies on what the header of the file said. */
+  if (frame->header.channels != data->channels ||
+      frame->header.bits_per_sample != data->bits_per_sample)
   {
-    data->sample_buffer.resize(SAMPLE_BUFFER_SIZE);
+    return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+  }
+
+  const size_t size = static_cast<size_t>(wide_samples) * data->channels *
+                      sample_bytes(data->bits_per_sample);
+  if (data->sample_buffer.size() < size)
+  {
+    data->sample_buffer.resize(size);
   }
 
   data->sample_buffer_fill =
@@ -484,7 +478,7 @@ int FlacDecoder::decode(char *buf, int buf_len,
   int bytes_per_sample_val;
   FLAC__uint64 decode_position;
 
-  bytes_per_sample_val = bits_per_sample / 8;
+  bytes_per_sample_val = sample_bytes(bits_per_sample);
 
   switch (bytes_per_sample_val)
   {
@@ -492,13 +486,13 @@ int FlacDecoder::decode(char *buf, int buf_len,
       sound_params->fmt = SFMT_S8;
       break;
     case 2:
-      sound_params->fmt = SFMT_S16 | SFMT_BE;
+      sound_params->fmt = SFMT_S16 | SFMT_NE;
       break;
     case 3:
-      sound_params->fmt = SFMT_S24_3 | SFMT_BE;
+      sound_params->fmt = SFMT_S24_3 | SFMT_NE;
       break;
     case 4:
-      sound_params->fmt = SFMT_S32 | SFMT_BE;
+      sound_params->fmt = SFMT_S32 | SFMT_NE;
       break;
   }
 
@@ -531,7 +525,7 @@ int FlacDecoder::decode(char *buf, int buf_len,
     {
       decode_position = 0;
     }
-    if (decode_position > last_decode_position)
+    if (sample_buffer_fill && decode_position > last_decode_position)
     {
       int bytes_per_sec = bytes_per_sample_val * sample_rate * channels;
 

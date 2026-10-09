@@ -24,6 +24,9 @@
 #include <csignal>
 #include <dirent.h>
 #include <locale.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <sys/select.h>
 #include <unistd.h>
 #include <algorithm>
@@ -66,6 +69,13 @@ static std::atomic<bool> wants_interrupt_flag{false};
 #ifdef SIGWINCH
 static std::atomic<bool> want_resize_flag{false};
 #endif
+
+/* glibc keeps the memory of a freed list, so hand it back to the system. */
+static void release_free_memory() {
+#if defined(__GLIBC__)
+  malloc_trim(0);
+#endif
+}
 
 static void sig_quit(int sig LOGIT_ONLY) {
   log_signal(sig);
@@ -252,10 +262,10 @@ private:
         engine_event_queue_wait_flush(g_engine_eq, events);
     }
 
-    int send_tags_request(const char *file, const int tags_sel) {
-        if (file_type(file) == F_SOUND) {
+    int send_tags_request(const SharedString &file, const int tags_sel) {
+        if (file_type(file.c_str()) == F_SOUND) {
             engine_request_file_tags(file, tags_sel);
-            debug("Asking for tags for %s", file);
+            debug("Asking for tags for %s", file.c_str());
             return 1;
         }
         return 0;
@@ -340,8 +350,7 @@ private:
         if (tags_sel != 0) {
             for (int i = 0; i < static_cast<int>(p->items.size()); i++) {
                 if (!plist_deleted(p, i) && lacks_tags(p->items[i], tags_sel)) {
-                    std::string file = plist_get_file(p, i);
-                    req += send_tags_request(file.c_str(), tags_sel);
+                    req += send_tags_request(p->items[i].file, tags_sel);
                 }
             }
         }
@@ -362,9 +371,6 @@ private:
         plist_set_tags(p, num, tags);
         if (!p->items[num].title_tags.empty()) p->items[num].title_tags.clear();
         make_tags_title(p, num);
-        if (options_get_bool("ReadTags") && p->items[num].title_tags.empty()) {
-            if (p->items[num].title_file.empty()) make_file_title(p, num, options_get_bool("HideFileExtension"));
-        }
     }
 
     void ev_file_tags(const tag_ev_response *data) {
@@ -426,7 +432,7 @@ private:
             }
             iface_set_total_time(-1);
             iface_set_played_file(file.c_str());
-            send_tags_request(file.c_str(), TAGS_COMMENTS | TAGS_TIME);
+            send_tags_request(file, TAGS_COMMENTS | TAGS_TIME);
             curr_file.file = file;
 
             if (file.find('/') == std::string::npos) {
@@ -499,6 +505,7 @@ private:
         if (iface_in_plist_menu()) iface_switch_to_dir();
         plist_clear(&playlist);
         iface_clear_plist();
+        release_free_memory();
         interface_message("The playlist was cleared.");
         iface_set_status("");
         playlist_dirty = true;
@@ -550,7 +557,7 @@ private:
             case EV_AUDIO_START: break;
             case EV_AUDIO_STOP: break;
             case EV_TAGS:
-                if (!curr_file.file.empty()) send_tags_request(curr_file.file.c_str(), TAGS_COMMENTS);
+                if (!curr_file.file.empty()) send_tags_request(curr_file.file, TAGS_COMMENTS);
                 break;
             default:
                 interface_fatal("Unknown event: 0x%02x!", event);
@@ -698,7 +705,6 @@ private:
 
         if (dir) cwd = dir;
 
-        switch_titles_file(&dir_plist);
         sort_dir();
 
         ask_for_tags(&dir_plist, get_tags_setting() | get_sort_tags());
@@ -714,7 +720,10 @@ private:
         iface_set_title(IFACE_MENU_DIR, cwd.c_str());
         iface_update_queue_positions(&queue, nullptr, &dir_plist, nullptr);
 
-        if (!reload && iface_in_plist_menu()) iface_switch_to_dir();
+        if (!reload) {
+            if (iface_in_plist_menu()) iface_switch_to_dir();
+            release_free_memory();
+        }
 
         return 1;
     }
@@ -850,7 +859,6 @@ private:
         }
 
         if (plist_count(&playlist)) {
-            switch_titles_file(&playlist);
             ask_for_tags(&playlist, get_tags_setting());
             iface_set_dir_content(IFACE_MENU_PLIST, &playlist, {}, {});
             iface_update_queue_positions(&queue, &playlist, nullptr, nullptr);
@@ -878,7 +886,7 @@ private:
     void send_playlist(plist *p, const int clear) {
         if (clear) audio_plist_clear();
         for (int i = 0; i < static_cast<int>(p->items.size()); i++) {
-            if (!plist_deleted(p, i)) audio_plist_add(p->items[i].file.c_str());
+            if (!plist_deleted(p, i)) audio_plist_add(p->items[i].file);
         }
     }
 
@@ -961,7 +969,6 @@ private:
         plist_remove_common_items(&p, &playlist);
         playlist_dirty = true;
 
-        switch_titles_file(&p);
         ask_for_tags(&p, get_tags_setting());
 
         for (int i = 0; i < static_cast<int>(p.items.size()); i++) {
@@ -1023,7 +1030,7 @@ private:
             added = plist_add_from_item(&playlist, item);
             iface_add_to_plist(&playlist, added);
 
-            if (engine_plist == &playlist) audio_plist_add(file.c_str());
+            if (engine_plist == &playlist) audio_plist_add(item->file);
             else playlist_dirty = true;
         } else {
             iface_error("The file is already on the playlist.");
@@ -1292,15 +1299,11 @@ private:
     void switch_read_tags() {
         if (options_get_bool("ReadTags")) {
             options_set_bool("ReadTags", false);
-            switch_titles_file(&dir_plist);
-            switch_titles_file(&playlist);
             iface_set_status("ReadTags: no");
         } else {
             options_set_bool("ReadTags", true);
             ask_for_tags(&dir_plist, TAGS_COMMENTS);
             ask_for_tags(&playlist, TAGS_COMMENTS);
-            switch_titles_tags(&dir_plist);
-            switch_titles_tags(&playlist);
             iface_set_status("ReadTags: yes");
         }
         update_iface_menu(IFACE_MENU_DIR, &dir_plist);
@@ -1579,11 +1582,15 @@ private:
     }
 
     void dequeue_events() {
+        if (events.empty()) return;
+
+        iface_hold_updates(true);
         while (!events.empty()) {
             Event e = std::move(events.front());
             events.pop();
             server_event(e.type, e.data.release());
         }
+        iface_hold_updates(false);
     }
 
     void handle_interrupt() {

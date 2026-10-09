@@ -13,35 +13,32 @@
 #include "config.h"
 #endif
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <cerrno>
-#include <cstdio>
-#include <cstdlib>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <cstring>
 #include <ctime>
-#include <dirent.h>
-#include <optional>
+#include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
-#include <condition_variable>
-#include <thread>
 #include <string>
-#include <deque>
+#include <string_view>
+#include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
-
-#ifdef HAVE_DB_H
-#ifndef HAVE_U_INT
-typedef unsigned char u_char;
-typedef unsigned short u_short;
-typedef unsigned int u_int;
-typedef unsigned long int u_long;
-#endif
-#include <db.h>
-#define STRERROR_FN bdb_strerror
-#endif
+#include <zlib.h>
 
 #define DEBUG
 
@@ -55,479 +52,714 @@ typedef unsigned long int u_long;
 #include "core/log.h"
 #include "audio/audio.h"
 
-#ifdef HAVE_DB_H
-#define DB_ONLY
-#else
-#define DB_ONLY ATTR_UNUSED
-#endif
-
-/* The name of the tags database in the cache directory. */
-#define TAGS_DB "tags.db"
-
-/* The name of the version tag file in the cache directory. */
-#define MOC_VERSION_TAG "mocf_version_tag"
-
-/* The maximum length of the version tag (including trailing nullptr). */
-#define VERSION_TAG_MAX 64
-
-/* Number used to create cache version tag to detect incompatibilities
- * between cache version stored on the disk and MOC/BerkeleyDB environment.
+/* The cache is one file made of compressed pieces, of which only the needed
+ * one is read.  The path of a folder tells which piece its songs are in.
  *
- * If you modify the DB structure, increase this number.  You can also
- * temporarily set it to zero to disable cache activity during structural
- * changes which require multiple commits.
- */
-#define CACHE_DB_FORMAT_VERSION 6
+ * The file starts with CACHE_FORMAT and a table of the places of the pieces.
+ * A piece holds folders, the one saved last at the end.  A folder is its path
+ * and its songs, a song is its name and what put_info() writes. */
 
-/* How frequently to flush the tags database to disk.  A value of zero
- * disables flushing. */
-#define DB_SYNC_COUNT 5
+/* The name of the file in the cache directory. */
+#define CACHE_FILE "tags"
 
-/* Element of a requests queue. */
-struct TagRequest {
-    std::string file;
-    int tags_sel;
+/* Change it whenever the format changes, a new file is then started. */
+static constexpr std::string_view CACHE_FORMAT = "mocftag2";
+
+static constexpr int PIECES = 256;
+static constexpr size_t PLACE_SIZE = 8;
+static constexpr size_t HEADER_SIZE = CACHE_FORMAT.size() + PIECES * PLACE_SIZE;
+
+/* Compressed size of a piece, which keeps the file at about 5 MiB. */
+static constexpr size_t MAX_PACKED = 5 * 1024 * 1024 / PIECES;
+
+/* zlib can't make anything smaller than this part of its size. */
+static constexpr size_t MAX_RATIO = 1032;
+
+/* How many songs, and for how long, can wait to be saved. */
+static constexpr int MAX_UNSAVED = 500;
+static constexpr std::chrono::seconds MAX_UNSAVED_TIME{30};
+
+/* When there is nothing to do for this long, the cache is saved. */
+static constexpr std::chrono::seconds IDLE_TIME{1};
+
+/* About how many songs are looked for on the disk in each run. */
+static constexpr int TIDY_SONGS = 200;
+
+/* What tells that a file is still the same. */
+struct file_stamp
+{
+  int64_t mod_time = -1;
+  int64_t size = -1;
+
+  bool operator==(const file_stamp &) const = default;
+};
+
+struct song_info
+{
+  file_stamp stamp;
+  struct file_tags tags;
+};
+
+/* Songs by file name. */
+using song_map = std::map<std::string, song_info, std::less<>>;
+
+/* A song in the piece in memory. */
+struct cached_song
+{
+  std::string_view name;
+  std::string_view folder;
+  std::string_view info;
+};
+
+enum request_state
+{
+  REQUEST_NEW,     /* not looked for in the cache yet */
+  REQUEST_MISSING, /* not in the cache */
+  REQUEST_DONE
+};
+
+struct tag_request
+{
+  SharedString file;
+  int tags_sel;
+  int piece;
+  request_state state;
 };
 
 struct tags_cache
 {
-  /* BerkeleyDB's stuff for storing cache. */
-#ifdef HAVE_DB_H
-  DB_ENV *db_env;
-  DB *db;
-#endif
+  std::string path; /* empty if nothing is cached */
 
-  int max_items; /* maximum number of items in the cache. */
-  int nitems;    /* items in the cache, or -1 when not yet known. Only
-                    ever an upper bound, because updating an existing key
-                    inflates it and the next scan puts it right. */
-  std::deque<TagRequest> queue; /* pending tag requests */
-  int stop_reader_thread;      /* request for stopping read thread (if
-                non-zero) */
-  std::condition_variable request_cond; /* condition for signalizing new
-          requests */
-  std::mutex mutex;       /* mutex for all above data (except db because
-                it's thread-safe) */
-  std::thread reader_thread;     /* tid of the reading thread */
+  /* Shared with the reader thread: */
+  std::deque<tag_request> queue; /* only the reader removes from it */
+  size_t new_requests = 0;       /* how many are in the REQUEST_NEW state */
+  bool stop_reader_thread = false;
+  std::condition_variable request_cond; /* a new request, or stop */
+  std::mutex mutex;
+
+  /* Used only by the reader thread: */
+  int loaded = -1; /* the piece in memory, -1 if none */
+  std::string piece;
+  std::vector<cached_song> songs; /* what is in it, sorted */
+  std::map<std::pair<int, std::string>, song_map> unsaved; /* by folder */
+  int unsaved_songs = 0;
+  std::chrono::steady_clock::time_point unsaved_since;
+  bool tidied = false;
+
+  std::thread reader_thread;
 };
 
-struct cache_record
+static file_stamp get_stamp(const char *file)
 {
-  time_t mod_time; /* last modification time of the file */
-  time_t atime;    /* Time of last access. */
-  std::unique_ptr<file_tags> tags;
+  struct stat st;
+
+  if (stat(file, &st) == -1)
+  {
+    return {};
+  }
+
+  return {static_cast<int64_t>(st.st_mtime), static_cast<int64_t>(st.st_size)};
+}
+
+/* Split a path into the folder and the name. */
+static std::pair<std::string_view, std::string_view> split_path(
+    std::string_view file)
+{
+  const size_t slash = file.rfind('/');
+
+  if (slash == std::string_view::npos)
+  {
+    return {{}, file};
+  }
+
+  return {file.substr(0, slash), file.substr(slash + 1)};
+}
+
+static int piece_of(std::string_view folder)
+{
+  return crc32(0, reinterpret_cast<const Bytef *>(folder.data()),
+               folder.size()) % PIECES;
+}
+
+/* Numbers take only as many bytes as they need, 7 bits in each. */
+static void put_number(std::string &out, uint64_t n)
+{
+  for (; n > 127; n >>= 7)
+  {
+    out += static_cast<char>((n & 127) | 128);
+  }
+  out += static_cast<char>(n);
+}
+
+static void put_text(std::string &out, std::string_view text)
+{
+  put_number(out, text.size());
+  out += text;
+}
+
+/* Takes out what the above put in.  In a damaged one it skips to the end. */
+struct piece_reader
+{
+  std::string_view left;
+
+  uint64_t number()
+  {
+    uint64_t n = 0;
+
+    for (int shift = 0; !left.empty() && shift < 64; shift += 7)
+    {
+      const auto byte = static_cast<unsigned char>(left.front());
+
+      left.remove_prefix(1);
+      n |= static_cast<uint64_t>(byte & 127) << shift;
+      if (byte < 128) return n;
+    }
+
+    left.remove_prefix(left.size());
+    return 0;
+  }
+
+  std::string_view text()
+  {
+    const std::string_view result =
+        left.substr(0, std::min<uint64_t>(number(), left.size()));
+
+    left.remove_prefix(result.size());
+    return result;
+  }
 };
 
-/* BerkleyDB-provided error code to description function wrapper. */
-#ifdef HAVE_DB_H
-static inline std::string bdb_strerror(int errnum)
+/* Unknown numbers in the tags are -1, so these are saved one higher. */
+static void put_tag(std::string &out, int n)
 {
-  if (errnum > 0)
-  {
-    return xstrerror(errnum);
-  }
-
-  return db_strerror(errnum);
+  put_number(out, static_cast<uint32_t>(n) + 1);
 }
-#endif
 
-
-/* Serialize a cache entry for storage.  Takes the tags by reference rather
- * than a struct cache_record, since the caller (tags_cache_add) does not
- * own the file_tags it is asked to store and must not be tempted into
- * routing it through an owning pointer just to call this function. */
-#ifdef HAVE_DB_H
-static std::vector<char> cache_record_serialize(time_t mod_time, time_t atime,
-                                                const struct file_tags &tags)
+static int get_tag(piece_reader &in)
 {
-  size_t artist_len;
-  size_t album_len;
-  size_t title_len;
-  size_t len;
-
-  artist_len = tags.artist.size();
-  album_len  = tags.album.size();
-  title_len  = tags.title.size();
-
-  len = sizeof(mod_time) + sizeof(atime) +
-        sizeof(size_t) * 3 /* lengths of title, artist, time. */
-        + artist_len + album_len + title_len + sizeof(tags.track)
-        + sizeof(tags.year) + sizeof(tags.time);
-
-  std::vector<char> buf(len);
-  char *p = buf.data();
-
-  memcpy(p, &mod_time, sizeof(mod_time));
-  p += sizeof(mod_time);
-
-  memcpy(p, &atime, sizeof(atime));
-  p += sizeof(atime);
-
-  memcpy(p, &artist_len, sizeof(artist_len));
-  p += sizeof(artist_len);
-  if (artist_len)
-  {
-    std::memcpy(p, tags.artist.c_str(), artist_len);
-    p += artist_len;
-  }
-
-  memcpy(p, &album_len, sizeof(album_len));
-  p += sizeof(album_len);
-  if (album_len)
-  {
-    std::memcpy(p, tags.album.c_str(), album_len);
-    p += album_len;
-  }
-
-  memcpy(p, &title_len, sizeof(title_len));
-  p += sizeof(title_len);
-  if (title_len)
-  {
-    std::memcpy(p, tags.title.c_str(), title_len);
-    p += title_len;
-  }
-
-  memcpy(p, &tags.track, sizeof(tags.track));
-  p += sizeof(tags.track);
-
-  memcpy(p, &tags.year, sizeof(tags.year));
-  p += sizeof(tags.year);
-
-  memcpy(p, &tags.time, sizeof(tags.time));
-  p += sizeof(tags.time);
-
-  return buf;
+  return static_cast<int>(static_cast<uint32_t>(in.number()) - 1);
 }
-#endif
 
-#ifdef HAVE_DB_H
-static int cache_record_deserialize(struct cache_record *rec,
-                                    const char *serialized, size_t size,
-                                    int skip_tags)
+static void put_info(std::string &out, const song_info &song)
 {
-  const char *p = serialized;
-  size_t bytes_left = size;
-  size_t str_len;
+  std::string info;
 
-  assert(rec != nullptr);
-  assert(serialized != nullptr);
-
-  if (!skip_tags)
-  {
-    rec->tags = std::make_unique<file_tags>();
-  }
-  else
-  {
-    rec->tags.reset();
-  }
-
-#define extract_num(var)                                                       \
-  do                                                                           \
-  {                                                                            \
-    if (bytes_left < sizeof(var))                                              \
-      goto err;                                                                \
-    memcpy(&var, p, sizeof(var));                                              \
-    bytes_left -= sizeof(var);                                                 \
-    p += sizeof(var);                                                          \
-  } while (0)
-
-#define extract_str(var)                                                       \
-  do                                                                           \
-  {                                                                            \
-    if (bytes_left < sizeof(str_len))                                          \
-      goto err;                                                                \
-    memcpy(&str_len, p, sizeof(str_len));                                      \
-    p += sizeof(str_len);                                                      \
-    if (bytes_left < str_len)                                                  \
-      goto err;                                                                \
-    (var).assign(p, str_len);                                                  \
-    p += str_len;                                                              \
-  } while (0)
-
-  extract_num(rec->mod_time);
-  extract_num(rec->atime);
-
-  if (!skip_tags)
-  {
-    extract_str(rec->tags->artist);
-    extract_str(rec->tags->album);
-    extract_str(rec->tags->title);
-    extract_num(rec->tags->track);
-    extract_num(rec->tags->year);
-    extract_num(rec->tags->time);
-
-    if (!rec->tags->title.empty())
-    {
-      rec->tags->filled |= TAGS_COMMENTS;
-    }
-    else
-    {
-      rec->tags->artist.clear();
-      rec->tags->album.clear();
-    }
-
-    if (rec->tags->time >= 0)
-    {
-      rec->tags->filled |= TAGS_TIME;
-    }
-  }
-
-  return 1;
-
-err:
-  logit("Cache record deserialization error at %tdB", p - serialized);
-  rec->tags.reset();
-  return 0;
+  put_number(info, song.stamp.mod_time);
+  put_number(info, song.stamp.size);
+  put_tag(info, song.tags.track);
+  put_tag(info, song.tags.year);
+  put_tag(info, song.tags.time);
+  put_number(info, song.tags.filled);
+  put_text(info, song.tags.title);
+  put_text(info, song.tags.artist);
+  put_text(info, song.tags.album);
+  put_text(out, info);
 }
-#endif
 
-/* Berkeley DB's DB_DBT_MALLOC flag tells the library to allocate the DBT's
- * data buffer with malloc(); the caller owns it and must free() it. This
- * guard does that on scope exit (including exceptions from fatal(), which
- * throws), instead of relying on an explicit free() at the end of the
- * function reliably being reached. */
-#ifdef HAVE_DB_H
-class DbtGuard
+static song_info get_info(std::string_view info)
+{
+  piece_reader in{info};
+  song_info song;
+
+  song.stamp.mod_time = in.number();
+  song.stamp.size = in.number();
+  song.tags.track = get_tag(in);
+  song.tags.year = get_tag(in);
+  song.tags.time = get_tag(in);
+  song.tags.filled = in.number();
+  song.tags.title = in.text();
+  song.tags.artist = in.text();
+  song.tags.album = in.text();
+  return song;
+}
+
+/* The numbers around the pieces are the same on any kind of machine. */
+static void put_u32(std::string &out, uint32_t n)
+{
+  for (int shift = 24; shift >= 0; shift -= 8)
+  {
+    out += static_cast<char>(n >> shift);
+  }
+}
+
+static uint32_t get_u32(std::string_view in)
+{
+  uint32_t n = 0;
+
+  for (size_t i = 0; i < 4; i++)
+  {
+    n = n << 8 | static_cast<unsigned char>(in[i]);
+  }
+  return n;
+}
+
+/* Compress a piece.  Returns nothing if there is nothing in it. */
+static std::string pack(const std::string &piece)
+{
+  std::string packed;
+
+  if (piece.empty()) return packed;
+
+  uLongf size = compressBound(piece.size());
+  put_u32(packed, piece.size());
+  packed.resize(4 + size);
+  if (compress(reinterpret_cast<Bytef *>(packed.data() + 4), &size,
+               reinterpret_cast<const Bytef *>(piece.data()),
+               piece.size()) != Z_OK)
+  {
+    return {};
+  }
+
+  packed.resize(4 + size);
+  return packed;
+}
+
+/* Returns nothing if it is damaged, zlib has a checksum for that. */
+static std::string unpack(const std::string &packed)
+{
+  std::string piece;
+
+  if (packed.size() < 4) return piece;
+
+  uLongf size = get_u32(packed);
+  if (size / MAX_RATIO > packed.size()) return piece;
+
+  piece.resize(size);
+  if (uncompress(reinterpret_cast<Bytef *>(piece.data()), &size,
+                 reinterpret_cast<const Bytef *>(packed.data() + 4),
+                 packed.size() - 4) != Z_OK || size != piece.size())
+  {
+    logit("Damaged piece in the tags cache");
+    piece.clear();
+  }
+
+  return piece;
+}
+
+/* Where a piece is in the file.  The length is zero if there is none. */
+struct place
+{
+  uint32_t offset = 0;
+  uint32_t length = 0;
+};
+
+using place_table = std::array<place, PIECES>;
+
+/* The open cache file, locked against other running copies of mocf. */
+class CacheFile
 {
 public:
-  explicit DbtGuard(DBT &dbt) : dbt_(dbt) {}
-  ~DbtGuard()
+  CacheFile(const std::string &path, bool write)
+    : fd_(open(path.c_str(), write ? O_RDWR | O_CREAT | O_CLOEXEC
+                                   : O_RDONLY | O_CLOEXEC, 0600))
   {
-    if (dbt_.data) free(dbt_.data);
+    if (fd_ == -1) return;
+
+    while (flock(fd_, write ? LOCK_EX : LOCK_SH) == -1 && errno == EINTR) {}
+    if (!read_table() && write) start_new();
+    on_disk_ = table_;
   }
-  DbtGuard(const DbtGuard &) = delete;
-  DbtGuard &operator=(const DbtGuard &) = delete;
+  ~CacheFile()
+  {
+    if (fd_ == -1) return;
+
+    if (changed_) fdatasync(fd_);
+    close(fd_);
+  }
+  CacheFile(const CacheFile &) = delete;
+  CacheFile &operator=(const CacheFile &) = delete;
+
+  std::string read_piece(int number) const
+  {
+    std::string packed(table_[number].length, '\0');
+
+    if (packed.empty() || !read(packed, table_[number].offset)) return {};
+    return unpack(packed);
+  }
+
+  /* The old one stays in place until the new one is on the disk, so nothing
+   * is lost if the power goes. */
+  bool write_piece(int number, const std::string &packed)
+  {
+    place where;
+    std::string entry;
+
+    if (!packed.empty())
+    {
+      where = {find_space(packed.size()), static_cast<uint32_t>(packed.size())};
+      if (!write(packed, where.offset) || fdatasync(fd_) == -1) return false;
+      on_disk_ = table_;
+    }
+
+    put_u32(entry, where.offset);
+    put_u32(entry, where.length);
+    if (!write(entry, CACHE_FORMAT.size() + number * PLACE_SIZE)) return false;
+
+    table_[number] = where;
+    changed_ = true;
+    return true;
+  }
 
 private:
-  DBT &dbt_;
+  bool read(std::string &data, off_t offset) const
+  {
+    return pread(fd_, data.data(), data.size(), offset) ==
+           static_cast<ssize_t>(data.size());
+  }
+
+  bool write(const std::string &data, off_t offset) const
+  {
+    return pwrite(fd_, data.data(), data.size(), offset) ==
+           static_cast<ssize_t>(data.size());
+  }
+
+  bool read_table()
+  {
+    std::string header(HEADER_SIZE, '\0');
+    struct stat st;
+
+    if (!read(header, 0) || !header.starts_with(CACHE_FORMAT) ||
+        fstat(fd_, &st) == -1)
+    {
+      return false;
+    }
+
+    std::string_view entry = header;
+    entry.remove_prefix(CACHE_FORMAT.size());
+    for (place &p : table_)
+    {
+      p = {get_u32(entry), get_u32(entry.substr(4))};
+      entry.remove_prefix(PLACE_SIZE);
+
+      /* Forget the ones which can't be right. */
+      if (p.offset < HEADER_SIZE ||
+          static_cast<off_t>(p.offset) + p.length > st.st_size)
+      {
+        p = {};
+      }
+    }
+
+    return true;
+  }
+
+  void start_new()
+  {
+    std::string header(CACHE_FORMAT);
+
+    header.resize(HEADER_SIZE);
+    if (ftruncate(fd_, 0) == -1 || !write(header, 0))
+    {
+      log_errno("Can't start a new tags cache", errno);
+    }
+  }
+
+  /* The first gap this fits in, or the end of the file.  What the table on
+   * the disk still points to is not free yet. */
+  uint32_t find_space(size_t length) const
+  {
+    std::vector<place> used(table_.begin(), table_.end());
+    uint32_t offset = HEADER_SIZE;
+
+    used.insert(used.end(), on_disk_.begin(), on_disk_.end());
+    std::sort(used.begin(), used.end(), [](const place &a, const place &b)
+              { return a.offset < b.offset; });
+    for (const place &p : used)
+    {
+      if (p.length == 0) continue;
+      if (p.offset >= offset + length) break;
+      offset = std::max(offset, p.offset + p.length);
+    }
+
+    return offset;
+  }
+
+  int fd_;
+  place_table table_;
+  place_table on_disk_; /* the one the disk has for sure */
+  bool changed_ = false;
 };
-#endif
 
-/* A cursor holds read locks, so leaving one open on the way out of a function
- * wedges Berkeley DB on shutdown, building a report of the locks still held. */
-#ifdef HAVE_DB_H
-class DbCursorGuard
+/* Drop the folders saved the longest ago to get down to this size.  The last
+ * one always stays. */
+static bool drop_oldest(std::string &piece, size_t size)
 {
-public:
-  explicit DbCursorGuard(DBC *cur) : cur_(cur) {}
-  ~DbCursorGuard() { close(); }
-  void close()
+  piece_reader in{piece};
+  size_t drop = 0;
+
+  while (piece.size() - drop > size)
   {
-    if (!cur_) return;
-#if DB_VERSION_MAJOR == 4 && DB_VERSION_MINOR < 6
-    (void)cur_->c_close(cur_);
-#else
-    (void)cur_->close(cur_);
-#endif
-    cur_ = nullptr;
+    in.text();
+    in.text();
+    if (in.left.empty()) break;
+    drop = piece.size() - in.left.size();
   }
-  DbCursorGuard(const DbCursorGuard &) = delete;
-  DbCursorGuard &operator=(const DbCursorGuard &) = delete;
 
-private:
-  DBC *cur_;
-};
-#endif
-
-/* This function calls a DB function with an initialised database thang for
- * the key and record.  It takes no lock: the database does its own locking,
- * and the worst two threads can do to each other is to read a file twice.
- *
- * fn must accept (struct tags_cache *, const char *file, int tags_sel,
- * int notify, DBT *key, DBT *record). It is a template rather than a
- * void*-returning function pointer so that each caller's return type -- an
- * owning std::unique_ptr<file_tags> for db_read_add, a plain bool for
- * db_add_request -- comes back typed, instead of being multiplexed through
- * void* (which previously relied on nullptr/(void*)1 as an ad hoc boolean
- * and a raw ownership-transferring pointer sharing one type). */
-#ifdef HAVE_DB_H
-template <typename Fn>
-static auto with_db_record(Fn fn, struct tags_cache *c, const char *file,
-                           int tags_sel, int notify)
-{
-  DBT key, record;
-
-  assert(c->db != nullptr);
-
-  memset(&key, 0, sizeof(key));
-  key.data = const_cast<char *>(file);
-  key.size = strlen(file);
-
-  memset(&record, 0, sizeof(record));
-  record.flags = DB_DBT_MALLOC;
-  DbtGuard record_guard(record);
-
-  return fn(c, file, tags_sel, notify, &key, &record);
+  piece.erase(0, drop);
+  return drop != 0;
 }
-#endif
 
-#ifdef HAVE_DB_H
-static void tags_cache_remove_rec(struct tags_cache *c, const char *fname)
+static void save_piece(CacheFile &file, int number, std::string piece)
 {
-  DBT key;
-  int ret;
+  std::string packed = pack(piece);
 
-  assert(fname != nullptr);
-
-  debug("Removing %s from the cache...", fname);
-
-  memset(&key, 0, sizeof(key));
-  key.data = const_cast<char *>(fname);
-  key.size = strlen(fname);
-
-  ret = c->db->del(c->db, nullptr, &key, 0);
-  if (ret)
+  while (packed.size() > MAX_PACKED &&
+         drop_oldest(piece, piece.size() * MAX_PACKED / packed.size()))
   {
-    logit("Can't remove item for %s from the cache: %s", fname,
-          db_strerror(ret));
+    packed = pack(piece);
+  }
+
+  if (!file.write_piece(number, packed))
+  {
+    log_errno("Can't save the tags cache", errno);
   }
 }
-#endif
 
-/* Remove the one element of the cache based on it's access time. */
-#ifdef HAVE_DB_H
-static void tags_cache_gc(struct tags_cache *c)
+/* Tell if a file or folder was removed.  It wasn't if there is only an empty
+ * folder left on the way to it: that is where a drive can be plugged in. */
+static bool is_gone(std::string path)
 {
-  /* Called on every add, so do nothing at all while the cache is known
-   * to be under the limit. Only once it reaches the limit is the walk
-   * below worth paying for, and that walk re-establishes the count. */
-  if (c->nitems >= 0 && c->nitems < c->max_items)
+  if (path.empty() || path[0] != '/' || access(path.c_str(), F_OK) == 0 ||
+      (errno != ENOENT && errno != ENOTDIR))
   {
-    return;
+    return false;
   }
 
-  DBC *cur;
-  DBT key;
-  DBT serialized_cache_rec;
-  int ret;
-  std::optional<std::string> last_referenced;
-  time_t last_referenced_atime = time(nullptr) + 1;
-  int nitems = 0;
-
-  c->db->cursor(c->db, nullptr, &cur, 0);
-  DbCursorGuard cur_guard(cur);
-
-  memset(&key, 0, sizeof(key));
-  memset(&serialized_cache_rec, 0, sizeof(serialized_cache_rec));
-
-  key.flags = DB_DBT_MALLOC;
-  serialized_cache_rec.flags = DB_DBT_MALLOC;
-
-  while (true)
+  do
   {
-    struct cache_record rec;
+    path.resize(path.rfind('/'));
+    if (path.empty()) return true;
+  } while (access(path.c_str(), F_OK) == -1);
 
-#if DB_VERSION_MAJOR == 4 && DB_VERSION_MINOR < 6
-    ret = cur->c_get(cur, &key, &serialized_cache_rec, DB_NEXT);
-#else
-    ret = cur->get(cur, &key, &serialized_cache_rec, DB_NEXT);
-#endif
+  DIR *dir = opendir(path.c_str());
+  if (!dir) return false;
 
-    if (ret != 0)
+  int entries = 0;
+  while (entries < 3 && readdir(dir)) entries++;
+  closedir(dir);
+
+  return entries > 2; /* more than "." and ".." */
+}
+
+/* Add new songs to a piece and move their folder to its end. */
+static void add_songs(std::string &piece, std::string_view folder,
+                      song_map &added)
+{
+  std::string result;
+  std::string songs;
+  piece_reader in{piece};
+
+  while (!in.left.empty())
+  {
+    const std::string_view name = in.text();
+    const std::string_view content = in.text();
+
+    if (name != folder)
     {
-      break;
+      put_text(result, name);
+      put_text(result, content);
+      continue;
     }
 
-    DbtGuard key_guard(key);
-    DbtGuard rec_guard(serialized_cache_rec);
-
-    if (cache_record_deserialize(&rec, static_cast<const char *>(serialized_cache_rec.data),
-                                 serialized_cache_rec.size, 1) &&
-        rec.atime < last_referenced_atime)
+    for (piece_reader old{content}; !old.left.empty();)
     {
-      last_referenced_atime = rec.atime;
-      last_referenced = std::string(static_cast<const char *>(key.data),
-                                    key.size);
-    }
+      const std::string_view song = old.text();
+      const std::string_view info = old.text();
+      const auto found = added.find(song);
 
-    // TODO: remove objects with serialization error.
+      if (found == added.end())
+      {
+        put_text(songs, song);
+        put_text(songs, info);
+        continue;
+      }
 
-    nitems++;
-  }
-
-  if (ret != DB_NOTFOUND)
-  {
-    log_errno("Searching for element to remove failed (cursor)", ret);
-  }
-
-  debug("Elements in cache: %d (limit %d)", nitems, c->max_items);
-
-  c->nitems = nitems;
-
-  /* The removal could wait forever for a lock that the cursor holds. */
-  cur_guard.close();
-
-  if (last_referenced)
-  {
-    if (nitems >= c->max_items)
-    {
-      tags_cache_remove_rec(c, last_referenced->c_str());
-      c->nitems--;
+      /* This time only some of the tags could have been read. */
+      song_info before = get_info(info);
+      if (before.stamp == found->second.stamp)
+      {
+        tags_update(&found->second.tags, &before.tags, 1);
+      }
     }
   }
-  else
-  {
-    debug("Cache empty");
-  }
-}
-#endif
 
-/* Synchronize cache every DB_SYNC_COUNT updates. */
-#ifdef HAVE_DB_H
-static void tags_cache_sync(struct tags_cache *c)
+  for (const auto &[name, info] : added)
+  {
+    put_text(songs, name);
+    put_info(songs, info);
+  }
+
+  put_text(result, folder);
+  put_text(result, songs);
+  piece = std::move(result);
+}
+
+/* Bring a piece into memory, unless it is there. */
+static void load_piece(struct tags_cache *c, int number)
 {
-  static int sync_count = 0;
+  if (c->loaded == number) return;
 
-  if (DB_SYNC_COUNT == 0)
+  c->songs.clear();
+  c->piece = CacheFile(c->path, false).read_piece(number);
+  c->loaded = number;
+
+  for (piece_reader in{c->piece}; !in.left.empty();)
   {
-    return;
+    const std::string_view folder = in.text();
+
+    for (piece_reader songs{in.text()}; !songs.left.empty();)
+    {
+      const std::string_view name = songs.text();
+      c->songs.push_back({name, folder, songs.text()});
+    }
   }
 
-  sync_count += 1;
-  if (sync_count >= DB_SYNC_COUNT)
-  {
-    sync_count = 0;
-    c->db->sync(c->db, 0);
-  }
+  std::sort(c->songs.begin(), c->songs.end(),
+            [](const cached_song &a, const cached_song &b)
+            {
+              return std::tie(a.name, a.folder) < std::tie(b.name, b.folder);
+            });
 }
-#endif
 
-/* Add this tags object for the file to the cache. */
-#ifdef HAVE_DB_H
-static void tags_cache_add(struct tags_cache *c, time_t mod_time, DBT *key,
-                           struct file_tags *tags)
+static void unload_piece(struct tags_cache *c)
 {
-  DBT data;
-  int ret;
-
-  assert(tags != nullptr);
-
-  debug("Adding/updating cache object");
-
-  time_t atime = time(nullptr);
-
-  std::vector<char> serialized_cache_rec =
-      cache_record_serialize(mod_time, atime, *tags);
-
-  memset(&data, 0, sizeof(data));
-  data.data = serialized_cache_rec.data();
-  data.size = serialized_cache_rec.size();
-
-  tags_cache_gc(c);
-
-  ret = c->db->put(c->db, nullptr, key, &data, 0);
-  if (ret)
-  {
-    error_errno("DB put error", ret);
-  }
-  else if (c->nitems >= 0)
-  {
-    c->nitems++;
-  }
-
-  tags_cache_sync(c);
+  c->loaded = -1;
+  c->songs = {};
+  c->piece = {};
 }
-#endif
+
+/* Get the tags of a file which are waiting to be saved. */
+static std::unique_ptr<file_tags> find_unsaved(struct tags_cache *c,
+                                               const SharedString &file,
+                                               const file_stamp &stamp)
+{
+  const auto [folder, name] = split_path(file);
+  const auto songs = c->unsaved.find({piece_of(folder), std::string(folder)});
+
+  if (songs == c->unsaved.end()) return nullptr;
+
+  const auto song = songs->second.find(name);
+  if (song == songs->second.end() || song->second.stamp != stamp)
+  {
+    return nullptr;
+  }
+
+  return std::make_unique<file_tags>(song->second.tags);
+}
+
+/* Get what is known about a file, unless it has changed since. */
+static std::unique_ptr<file_tags> find_tags(struct tags_cache *c,
+                                            const SharedString &file)
+{
+  const auto [folder, name] = split_path(file);
+  const file_stamp stamp = get_stamp(file.c_str());
+
+  if (auto tags = find_unsaved(c, file, stamp)) return tags;
+
+  load_piece(c, piece_of(folder));
+
+  const auto song = std::lower_bound(
+      c->songs.begin(), c->songs.end(), std::tie(name, folder),
+      [](const cached_song &a, const auto &b)
+      { return std::tie(a.name, a.folder) < b; });
+  if (song == c->songs.end() || song->name != name || song->folder != folder)
+  {
+    return nullptr;
+  }
+
+  song_info info = get_info(song->info);
+  return info.stamp == stamp
+             ? std::make_unique<file_tags>(std::move(info.tags))
+             : nullptr;
+}
+
+/* Save the songs read since the last time. */
+static void save_unsaved(struct tags_cache *c)
+{
+  if (c->unsaved.empty()) return;
+
+  debug("Saving %d songs to the tags cache", c->unsaved_songs);
+
+  CacheFile file(c->path, true);
+
+  for (auto it = c->unsaved.begin(); it != c->unsaved.end();)
+  {
+    const int number = it->first.first;
+    std::string piece = file.read_piece(number);
+
+    for (; it != c->unsaved.end() && it->first.first == number; ++it)
+    {
+      add_songs(piece, it->first.second, it->second);
+    }
+
+    save_piece(file, number, std::move(piece));
+  }
+
+  c->unsaved.clear();
+  c->unsaved_songs = 0;
+  unload_piece(c);
+}
+
+/* Remember the tags of a file. */
+static void add_tags(struct tags_cache *c, const SharedString &file,
+                     const file_stamp &stamp, const struct file_tags &tags)
+{
+  const auto [folder, name] = split_path(file);
+
+  if (c->unsaved.empty())
+  {
+    c->unsaved_since = std::chrono::steady_clock::now();
+  }
+
+  c->unsaved[{piece_of(folder), std::string(folder)}].insert_or_assign(
+      std::string(name), song_info{stamp, tags});
+  c->unsaved_songs++;
+
+  if (c->unsaved_songs >= MAX_UNSAVED ||
+      std::chrono::steady_clock::now() - c->unsaved_since > MAX_UNSAVED_TIME)
+  {
+    save_unsaved(c);
+  }
+}
+
+/* Remove songs and folders which are no longer there from a part of the cache,
+ * a different one each time. */
+static void tidy(struct tags_cache *c)
+{
+  const int first = time(nullptr) % PIECES;
+  CacheFile file(c->path, true);
+  int checked = 0;
+
+  for (int i = 0; i < PIECES && checked < TIDY_SONGS; i++)
+  {
+    const int number = (first + i) % PIECES;
+    const std::string piece = file.read_piece(number);
+    std::string kept;
+
+    for (piece_reader in{piece}; !in.left.empty();)
+    {
+      const std::string folder(in.text());
+      std::string songs;
+
+      for (piece_reader old{in.text()}; !old.left.empty(); checked++)
+      {
+        const std::string_view name = old.text();
+        const std::string_view info = old.text();
+
+        if (is_gone(folder + '/' + std::string(name))) continue;
+        put_text(songs, name);
+        put_text(songs, info);
+      }
+
+      if (songs.empty()) continue;
+      put_text(kept, folder);
+      put_text(kept, songs);
+    }
+
+    if (kept != piece) save_piece(file, number, std::move(kept));
+  }
+
+  unload_piece(c);
+}
 
 /* Read time tags for a file into tags structure (or create it if nullptr). */
 static std::unique_ptr<file_tags> read_missing_tags(
@@ -576,107 +808,68 @@ static std::unique_ptr<file_tags> read_missing_tags(
   return tags;
 }
 
-/* Read the selected tags for this file and add it to the cache. */
-#ifdef HAVE_DB_H
-static std::unique_ptr<file_tags> db_read_add(struct tags_cache *c,
-                                               const char *file,
-                                               const int tags_sel,
-                                               const int notify, DBT *key,
-                                               DBT *serialized_cache_rec)
+/* Read the tags of a file and answer the request for them. */
+static void read_and_respond(struct tags_cache *c, const SharedString &file,
+                             int tags_sel)
 {
-  int ret;
   std::unique_ptr<file_tags> tags;
-
-  assert(c->db != nullptr);
-
-  const time_t mod_time = get_mtime(file);
+  const file_stamp stamp = get_stamp(file.c_str());
   const time_t read_time = time(nullptr);
 
-  ret = c->db->get(c->db, nullptr, key, serialized_cache_rec, 0);
-  if (ret && ret != DB_NOTFOUND)
+  debug("Getting tags for %s", file.c_str());
+
+  /* It was just read if this was asked for twice. */
+  if (!c->path.empty())
   {
-    log_errno("Cache DB get error", ret);
+    tags = find_unsaved(c, file, stamp);
   }
 
-  /* If this entry is already present in the cache, we have 3 options:
-   * we must read different tags (TAGS_*) or the tags are outdated
-   * or this is a synchronous (non-notify) read */
-  if (ret == 0)
+  if (!tags || (tags->filled & tags_sel) != tags_sel)
   {
-    struct cache_record rec;
+    tags = read_missing_tags(file.c_str(), std::move(tags), tags_sel);
 
-    if (cache_record_deserialize(&rec, static_cast<const char *>(serialized_cache_rec->data),
-                                 serialized_cache_rec->size, 0))
+    /* A file whose real format differs from its extension, or which no
+     * decoder can read at all, is not added to the cache: neither flag is
+     * saved, so it would be lost on the next run. Re-detecting costs a single
+     * header read (plus one failed open for unreadable files) and only ever
+     * happens for such files.
+     *
+     * Nor is a file modified in this very second: it may still be being
+     * written, and a later change could leave the same modification time. */
+    if (!c->path.empty() && tags->real_format.empty() && !tags->unreadable &&
+        stamp.mod_time != read_time)
     {
-      if (rec.mod_time != mod_time)
-      {
-        debug("Tags in the cache are outdated");
-        rec.tags.reset(); /* remove them and reread tags */
-      }
-      else if ((rec.tags->filled & tags_sel) == tags_sel && !notify)
-      {
-        debug("Tags are in the cache.");
-        return std::move(rec.tags);
-      }
-      else
-      {
-        debug("Tags in the cache are not what we want");
-        tags = std::move(rec.tags); /* read additional tags */
-      }
+      add_tags(c, file, stamp, *tags);
     }
   }
 
-  tags = read_missing_tags(file, std::move(tags), tags_sel);
-
-  /* A file whose real format differs from its extension, or which no
-   * decoder can read at all, is not written to the cache: neither flag is
-   * part of the serialized record, so caching would drop it on the next
-   * run. Re-detecting costs a single header read (plus one failed open
-   * for unreadable files) and only ever happens for such files.
-   *
-   * Nor is a file modified in this very second: it may still be being
-   * written, and a later change could leave the same modification time. */
-  if (tags->real_format.empty() && !tags->unreadable && mod_time != read_time)
-  {
-    tags_cache_add(c, mod_time, key, tags.get());
-  }
-
-  return tags;
+  tags_response(file, std::move(tags));
 }
-#endif
 
-/* Read the selected tags for this file and add it to the cache.
- * If notify is true, the server is notified using tags_response().
- * If notify is false, a copy of file_tags is returned. */
-static struct file_tags *tags_cache_read_add(struct tags_cache *c DB_ONLY,
-                                             const char *file, int tags_sel,
-                                             int notify)
+/* Answer all the requests for songs in one piece which can be answered from
+ * the cache, so that it has to be read only once. */
+static void respond_from_piece(struct tags_cache *c, int number,
+                               std::unique_lock<std::mutex> &lock)
 {
-  std::unique_ptr<file_tags> tags;
-
-  assert(file != nullptr);
-
-  debug("Getting tags for %s", file);
-
-#ifdef HAVE_DB_H
-  if (c->max_items)
+  for (size_t i = 0; i < c->queue.size() && !c->stop_reader_thread; i++)
   {
-    tags = with_db_record(db_read_add, c, file, tags_sel, notify);
+    if (c->queue[i].piece != number || c->queue[i].state != REQUEST_NEW)
+    {
+      continue;
+    }
+
+    const SharedString file = c->queue[i].file;
+    const int tags_sel = c->queue[i].tags_sel;
+
+    lock.unlock();
+    auto tags = find_tags(c, file);
+    const bool found = tags && (tags->filled & tags_sel) == tags_sel;
+    if (found) tags_response(file, std::move(tags));
+    lock.lock();
+
+    c->queue[i].state = found ? REQUEST_DONE : REQUEST_MISSING;
+    c->new_requests--;
   }
-  else
-#endif
-    tags = read_missing_tags(file, nullptr, tags_sel);
-
-  if (notify)
-  {
-    tags_response(file, tags.get());
-    return nullptr;
-  }
-
-  /* TODO: Remove the oldest items from the cache if we exceeded the maximum
-   * cache size */
-
-  return tags.release();
 }
 
 static void reader_thread(struct tags_cache *c)
@@ -684,54 +877,90 @@ static void reader_thread(struct tags_cache *c)
   logit("Tags reader thread started");
 
   std::unique_lock<std::mutex> lock(c->mutex);
+  const auto wake_up = [c]
+  { return c->stop_reader_thread || !c->queue.empty(); };
 
   while (!c->stop_reader_thread)
   {
-    std::string request_file;
-    int tags_sel = 0;
-
     if (c->queue.empty())
     {
-      debug("Queue empty, waiting");
-      c->request_cond.wait(lock);
+      const bool idle_work = !c->path.empty() &&
+          (c->loaded != -1 || !c->unsaved.empty() || !c->tidied);
+
+      if (!idle_work)
+      {
+        c->request_cond.wait(lock, wake_up);
+      }
+      else if (!c->request_cond.wait_for(lock, IDLE_TIME, wake_up))
+      {
+        lock.unlock();
+        save_unsaved(c);
+        if (!c->tidied) tidy(c);
+        c->tidied = true;
+        unload_piece(c);
+        lock.lock();
+      }
       continue;
     }
 
-    request_file = c->queue.front().file;
-    tags_sel = c->queue.front().tags_sel;
+    /* What is known comes first, reading the rest takes much longer. */
+    if (c->new_requests)
+    {
+      const auto request = std::find_if(c->queue.begin(), c->queue.end(),
+          [](const tag_request &r) { return r.state == REQUEST_NEW; });
+      respond_from_piece(c, request->piece, lock);
+      continue;
+    }
+
+    const tag_request request = std::move(c->queue.front());
     c->queue.pop_front();
-    lock.unlock();
 
-    if (!request_file.empty())
-      tags_cache_read_add(c, request_file.c_str(), tags_sel, 1);
-
-    lock.lock();
+    if (request.state != REQUEST_DONE)
+    {
+      lock.unlock();
+      read_and_respond(c, request.file, request.tags_sel);
+      lock.lock();
+    }
   }
+
+  lock.unlock();
+  save_unsaved(c);
 
   logit("Exiting tags reader thread");
 }
 
-struct tags_cache *tags_cache_new(size_t max_size)
+/* Prepare the cache in this folder, or remove it if it is not wanted. */
+static void open_cache(struct tags_cache *c, const char *cache_dir,
+                       bool enabled)
 {
-  struct tags_cache *result;
+  const std::string dir = std::string(cache_dir) + "/";
 
-  result = new tags_cache;
+  /* Left by versions which used Berkeley DB. */
+  unlink((dir + "tags.db").c_str());
+  unlink((dir + "mocf_version_tag").c_str());
 
-#ifdef HAVE_DB_H
-  result->db_env = nullptr;
-  result->db = nullptr;
-#endif
+  if (!enabled)
+  {
+    unlink((dir + CACHE_FILE).c_str());
+    return;
+  }
 
+  if (mkdir(cache_dir, 0700) == -1 && errno != EEXIST)
+  {
+    error_errno("Failed to create directory for tags cache", errno);
+    return;
+  }
 
-  result->nitems = -1;
+  c->path = dir + CACHE_FILE;
+}
 
-#if CACHE_DB_FORMAT_VERSION
-  result->max_items = max_size;
-#else
-  result->max_items = 0;
-#endif
-  result->stop_reader_thread = 0;
+struct tags_cache *tags_cache_new(const char *cache_dir, bool enabled)
+{
+  assert(cache_dir != nullptr);
 
+  struct tags_cache *result = new tags_cache;
+
+  open_cache(result, cache_dir, enabled);
   result->reader_thread = std::thread(reader_thread, result);
 
   return result;
@@ -743,508 +972,41 @@ void tags_cache_free(struct tags_cache *c)
 
   {
     std::lock_guard<std::mutex> lock(c->mutex);
-    c->stop_reader_thread = 1;
+    c->stop_reader_thread = true;
     c->request_cond.notify_one();
   }
 
-  /* Wait for the reader thread to actually exit before touching db/db_env
-   * below. It may be mid-request right now; closing the environment out
-   * from under it corrupts BDB's internal state and crashes. */
   if (c->reader_thread.joinable()) c->reader_thread.join();
-
-#ifdef HAVE_DB_H
-  if (c->db)
-  {
-#ifndef NDEBUG
-    c->db->set_errcall(c->db, nullptr);
-    c->db->set_msgcall(c->db, nullptr);
-    c->db->set_paniccall(c->db, nullptr);
-#endif
-    c->db->close(c->db, 0);
-    c->db = nullptr;
-  }
-#endif
-
-#ifdef HAVE_DB_H
-  if (c->db_env)
-  {
-#ifndef NDEBUG
-    c->db_env->set_errcall(c->db_env, nullptr);
-    c->db_env->set_msgcall(c->db_env, nullptr);
-    c->db_env->set_paniccall(c->db_env, nullptr);
-#endif
-    c->db_env->close(c->db_env, 0);
-    c->db_env = nullptr;
-  }
-#endif
-
-  c->queue.clear();
 
   delete c;
 }
 
-#ifdef HAVE_DB_H
-static bool db_add_request(struct tags_cache *c, const char *file,
-                           int tags_sel, int notify, DBT *key,
-                           DBT *serialized_cache_rec)
-{
-  int db_ret;
-  struct cache_record rec;
-
-  assert(c->db);
-
-  db_ret = c->db->get(c->db, nullptr, key, serialized_cache_rec, 0);
-
-  if (db_ret == DB_NOTFOUND)
-  {
-    return false;
-  }
-
-  if (db_ret)
-  {
-    error_errno("Cache DB search error", db_ret);
-    return false;
-  }
-
-  if (cache_record_deserialize(&rec, static_cast<const char *>(serialized_cache_rec->data),
-                               serialized_cache_rec->size, 0))
-  {
-    if (rec.mod_time == get_mtime(file) &&
-        (rec.tags->filled & tags_sel) == tags_sel)
-    {
-      tags_response(file, rec.tags.get());
-      debug("Tags are present in the cache");
-      return true;
-    }
-
-    debug("Found outdated or incomplete tags in the cache");
-  }
-
-  return false;
-}
-#endif
-
-void tags_cache_add_request(struct tags_cache *c, const char *file,
+void tags_cache_add_request(struct tags_cache *c, const SharedString &file,
                             int tags_sel)
 {
-  bool found = false;
-
   assert(c != nullptr);
-  assert(file != nullptr);
+  assert(!file.empty());
 
-  debug("Request for tags for '%s'", file);
+  debug("Request for tags for '%s'", file.c_str());
 
-#ifdef HAVE_DB_H
-  if (c->max_items)
-  {
-    found = with_db_record(db_add_request, c, file, tags_sel, 1);
-  }
-#endif
-
-  if (!found)
-  {
-    std::lock_guard<std::mutex> lock(c->mutex);
-    c->queue.push_back({file, tags_sel});
-    c->request_cond.notify_one();
-  }
-}
-
-void tags_cache_clear_queue(struct tags_cache *c)
-{
-  assert(c != nullptr);
+  const int number = piece_of(split_path(file).first);
+  const bool look = !c->path.empty();
 
   std::lock_guard<std::mutex> lock(c->mutex);
-  c->queue.clear();
-  debug("Cleared tags request queue");
+  c->queue.push_back(
+      {file, tags_sel, number, look ? REQUEST_NEW : REQUEST_MISSING});
+  if (look) c->new_requests++;
+  c->request_cond.notify_one();
 }
 
-/* Remove all pending requests from the queue up to the request associated
- * with the given file. */
-void tags_cache_clear_up_to(struct tags_cache *c, const char *file)
+/* Read tags for a file right now, without the cache. */
+std::unique_ptr<struct file_tags> tags_read_now(const char *file, int tags_sel)
 {
-  assert(c != nullptr);
-  assert(file != nullptr);
-
-  std::lock_guard<std::mutex> lock(c->mutex);
-  debug("Removing requests up to file %s", file);
-  while (!c->queue.empty())
-  {
-    std::string f = c->queue.front().file;
-    c->queue.pop_front();
-    if (f == file) break;
-  }
-}
-
-#if defined(HAVE_DB_H) && !defined(NDEBUG)
-static void db_err_cb(const DB_ENV *unused ATTR_UNUSED, const char *errpfx,
-                      const char *msg)
-{
-  assert(msg);
-
-  if (errpfx && errpfx[0])
-  {
-    logit("BDB said: %s: %s", errpfx, msg);
-  }
-  else
-  {
-    logit("BDB said: %s", msg);
-  }
-}
-#endif
-
-#if defined(HAVE_DB_H) && !defined(NDEBUG)
-static void db_msg_cb(const DB_ENV *unused ATTR_UNUSED, const char *msg_pfx,
-                      const char *msg)
-{
-  assert(msg);
-
-  if (msg_pfx && msg_pfx[0])
-  {
-    logit("BDB said: %s: %s", msg_pfx, msg);
-  }
-  else
-  {
-    logit("BDB said: %s", msg);
-  }
-}
-#endif
-
-#if defined(HAVE_DB_H) && !defined(NDEBUG)
-static void db_panic_cb(DB_ENV *unused ATTR_UNUSED, int errval)
-{
-  log_errno("BDB said", errval);
-}
-#endif
-
-/* Purge content of a directory. */
-#ifdef HAVE_DB_H
-static int purge_directory(const char *dir_path)
-{
-  DIR *dir;
-  struct dirent *d;
-
-  logit("Purging %s...", dir_path);
-
-  dir = opendir(dir_path);
-  if (!dir)
-  {
-    std::string err = xstrerror(errno);
-    logit("Can't open directory %s: %s", dir_path, err.c_str());
-    return 0;
-  }
-
-  while ((d = readdir(dir)))
-  {
-    struct stat st;
-
-    if (!strcmp(d->d_name, ".") || !strcmp(d->d_name, ".."))
-    {
-      continue;
-    }
-
-    std::string fpath = std::string(dir_path) + "/" + d->d_name;
-
-    if (stat(fpath.c_str(), &st) < 0)
-    {
-      std::string err = xstrerror(errno);
-      logit("Can't stat %s: %s", fpath.c_str(), err.c_str());
-      closedir(dir);
-      return 0;
-    }
-
-    if (S_ISDIR(st.st_mode))
-    {
-      if (!purge_directory(fpath.c_str()))
-      {
-        closedir(dir);
-        return 0;
-      }
-
-      logit("Removing directory %s...", fpath.c_str());
-      if (rmdir(fpath.c_str()) < 0)
-      {
-        std::string err = xstrerror(errno);
-        logit("Can't remove %s: %s", fpath.c_str(), err.c_str());
-        closedir(dir);
-        return 0;
-      }
-    }
-    else
-    {
-      logit("Removing file %s...", fpath.c_str());
-
-      if (unlink(fpath.c_str()) < 0)
-      {
-        std::string err = xstrerror(errno);
-        logit("Can't remove %s: %s", fpath.c_str(), err.c_str());
-        closedir(dir);
-        return 0;
-      }
-    }
-  }
-
-  closedir(dir);
-  return 1;
-}
-#endif
-
-/* Create a MOC/db version string.
- *
- * @param buf Output buffer (at least VERSION_TAG_MAX chars long)
- */
-#ifdef HAVE_DB_H
-static const char *create_version_tag(char *buf)
-{
-  int db_major;
-  int db_minor;
-
-  db_version(&db_major, &db_minor, nullptr);
-
-#ifdef PACKAGE_REVISION
-  snprintf(buf, VERSION_TAG_MAX, "%d %d %d r%s", CACHE_DB_FORMAT_VERSION,
-           db_major, db_minor, PACKAGE_REVISION);
-#else
-  snprintf(buf, VERSION_TAG_MAX, "%d %d %d", CACHE_DB_FORMAT_VERSION, db_major,
-           db_minor);
-#endif
-
-  return buf;
-}
-#endif
-
-/* Check version of the cache directory.  If it was created
- * using format not handled by this version of MOC, return 0. */
-#ifdef HAVE_DB_H
-static int cache_version_matches(const char *cache_dir)
-{
-  char disk_version_tag[VERSION_TAG_MAX];
-  ssize_t rres;
-  FILE *f;
-  int compare_result = 0;
-
-  std::string fname =
-      std::string(cache_dir) + "/" + MOC_VERSION_TAG;
-
-  f = fopen(fname.c_str(), "r");
-  if (!f)
-  {
-    logit("No %s in cache directory", MOC_VERSION_TAG);
-    return 0;
-  }
-
-  rres = fread(disk_version_tag, 1, sizeof(disk_version_tag) - 1, f);
-  if (rres == sizeof(disk_version_tag) - 1)
-  {
-    logit("On-disk version tag too long");
-  }
-  else
-  {
-    char *ptr, cur_version_tag[VERSION_TAG_MAX];
-
-    disk_version_tag[rres] = '\0';
-    ptr = strrchr(disk_version_tag, '\n');
-    if (ptr)
-    {
-      *ptr = '\0';
-    }
-    ptr = strrchr(disk_version_tag, ' ');
-    if (ptr && ptr[1] == 'r')
-    {
-      *ptr = '\0';
-    }
-
-    create_version_tag(cur_version_tag);
-    ptr = strrchr(cur_version_tag, '\n');
-    if (ptr)
-    {
-      *ptr = '\0';
-    }
-    ptr = strrchr(cur_version_tag, ' ');
-    if (ptr && ptr[1] == 'r')
-    {
-      *ptr = '\0';
-    }
-
-    compare_result = !strcmp(disk_version_tag, cur_version_tag);
-  }
-
-  fclose(f);
-
-  return compare_result;
-}
-#endif
-
-#ifdef HAVE_DB_H
-static void write_cache_version(const char *cache_dir)
-{
-  char cur_version_tag[VERSION_TAG_MAX];
-  FILE *f;
-  int rc;
-
-  std::string fname = std::string(cache_dir) + "/" + MOC_VERSION_TAG;
-
-  f = fopen(fname.c_str(), "w");
-  if (!f)
-  {
-    log_errno("Error opening cache", errno);
-    return;
-  }
-
-  create_version_tag(cur_version_tag);
-  rc = fwrite(cur_version_tag, strlen(cur_version_tag), 1, f);
-  if (rc != 1)
-  {
-    logit("Error writing cache version tag: %d", rc);
-  }
-
-  fclose(f);
-}
-#endif
-
-/* Make sure that the cache directory exists and clear it if necessary. */
-#ifdef HAVE_DB_H
-static int prepare_cache_dir(const char *cache_dir)
-{
-  if (mkdir(cache_dir, 0700) == 0)
-  {
-    write_cache_version(cache_dir);
-    return 1;
-  }
-
-  if (errno != EEXIST)
-  {
-    error_errno("Failed to create directory for tags cache", errno);
-    return 0;
-  }
-
-  if (!cache_version_matches(cache_dir))
-  {
-    logit("Tags cache directory is the wrong version, purging....");
-
-    if (!purge_directory(cache_dir))
-    {
-      return 0;
-    }
-    write_cache_version(cache_dir);
-  }
-
-  return 1;
-}
-#endif
-
-void tags_cache_load(struct tags_cache *c DB_ONLY,
-                     const char *cache_dir DB_ONLY)
-{
-  assert(c != nullptr);
-  assert(cache_dir != nullptr);
-
-#ifdef HAVE_DB_H
-  int ret;
-
-  if (!c->max_items)
-  {
-    return;
-  }
-
-  if (!prepare_cache_dir(cache_dir))
-  {
-    error("Can't prepare cache directory!");
-    goto err;
-  }
-
-  ret = db_env_create(&c->db_env, 0);
-  if (ret)
-  {
-    error_errno("Can't create DB environment", ret);
-    goto err;
-  }
-
-#ifndef NDEBUG
-  c->db_env->set_errcall(c->db_env, db_err_cb);
-  c->db_env->set_msgcall(c->db_env, db_msg_cb);
-  ret = c->db_env->set_paniccall(c->db_env, db_panic_cb);
-  if (ret)
-  {
-    logit("Could not set DB panic callback");
-  }
-#endif
-
-  ret = c->db_env->open(
-      c->db_env, cache_dir,
-      DB_CREATE | DB_PRIVATE | DB_INIT_MPOOL | DB_THREAD | DB_INIT_LOCK, 0);
-  if (ret)
-  {
-    error("Can't open DB environment (%s): %s", cache_dir, db_strerror(ret));
-    goto err;
-  }
-
-  ret = db_create(&c->db, c->db_env, 0);
-  if (ret)
-  {
-    error_errno("Failed to create cache db", ret);
-    goto err;
-  }
-
-#ifndef NDEBUG
-  c->db->set_errcall(c->db, db_err_cb);
-  c->db->set_msgcall(c->db, db_msg_cb);
-  ret = c->db->set_paniccall(c->db, db_panic_cb);
-  if (ret)
-  {
-    logit("Could not set DB panic callback");
-  }
-#endif
-
-  ret = c->db->open(c->db, nullptr, TAGS_DB, nullptr, DB_BTREE, DB_CREATE | DB_THREAD,
-                    0);
-  if (ret)
-  {
-    error_errno("Failed to open (or create) tags cache db", ret);
-    goto err;
-  }
-
-  return;
-
-err:
-  if (c->db)
-  {
-#ifndef NDEBUG
-    c->db->set_errcall(c->db, nullptr);
-    c->db->set_msgcall(c->db, nullptr);
-    c->db->set_paniccall(c->db, nullptr);
-#endif
-    c->db->close(c->db, 0);
-    c->db = nullptr;
-  }
-  if (c->db_env)
-  {
-#ifndef NDEBUG
-    c->db_env->set_errcall(c->db_env, nullptr);
-    c->db_env->set_msgcall(c->db_env, nullptr);
-    c->db_env->set_paniccall(c->db_env, nullptr);
-#endif
-    c->db_env->close(c->db_env, 0);
-    c->db_env = nullptr;
-  }
-  c->max_items = 0;
-  error("Failed to initialise tags cache: caching disabled");
-#endif
-}
-
-/* Immediately read tags for a file bypassing the request queue. */
-struct file_tags *tags_cache_get_immediate(struct tags_cache *c,
-                                           const char *file, int tags_sel)
-{
-  struct file_tags *tags;
-
-  assert(c != nullptr);
   assert(file != nullptr);
 
   debug("Immediate tags read for %s", file);
 
-  tags = tags_cache_read_add(c, file, tags_sel, 0);
-
-  return tags;
+  return read_missing_tags(file, nullptr, tags_sel);
 }
 
 // EOF

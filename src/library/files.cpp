@@ -167,39 +167,31 @@ std::string file_mime_type(const char *file ASSERT_ONLY)
   return result;
 }
 
-/* Make a title from the file name for the item.  If hide_extn != 0,
- * strip the file name from extension. */
-void make_file_title(struct plist *plist, const int num,
-                     const bool hide_extension)
+/* Make a title from the file name, with its path. */
+std::string file_title(const char *file)
 {
-  assert(plist != nullptr);
-  assert(in_range(num, plist->items.size()));
-  assert(!plist_deleted(plist, num));
+  std::string title = file;
 
-  std::string file = plist->items[num].file;
-
-  if (hide_extension)
+  if (options_get_bool("HideFileExtension"))
   {
-    char *extn = ext_pos(file.c_str());
+    const char *extn = ext_pos(file);
     if (extn)
     {
-      file.resize(extn - file.c_str() - 1);
+      title.resize(extn - file - 1);
     }
   }
 
   if (options_get_bool("FileNamesIconv"))
   {
-    file = files_iconv_str(file.c_str());
+    title = files_iconv_str(title.c_str());
   }
 
-  plist_set_title_file(plist, num, file.c_str());
+  return title;
 }
 
 /* Make a title from the tags for the item. */
 void make_tags_title(struct plist *plist, const int num)
 {
-  bool hide_extn;
-
   assert(plist != nullptr);
   assert(in_range(num, plist->items.size()));
   assert(!plist_deleted(plist, num));
@@ -214,56 +206,6 @@ void make_tags_title(struct plist *plist, const int num)
   if (!plist->items[num].tags->title.empty())
   {
     plist_set_title_tags(plist, num, build_title(plist->items[num].tags.get()).c_str());
-    return;
-  }
-
-  hide_extn = options_get_bool("HideFileExtension");
-  make_file_title(plist, num, hide_extn);
-}
-
-/* Switch playlist titles to title_file */
-void switch_titles_file(struct plist *plist)
-{
-  int i;
-  bool hide_extn;
-
-  hide_extn = options_get_bool("HideFileExtension");
-
-  for (i = 0; i < static_cast<int>(plist->items.size()); i++)
-  {
-    if (plist_deleted(plist, i))
-    {
-      continue;
-    }
-
-    if (plist->items[i].title_file.empty())
-    {
-      make_file_title(plist, i, hide_extn);
-    }
-
-    assert(!plist->items[i].title_file.empty());
-  }
-}
-
-/* Switch playlist titles to title_tags */
-void switch_titles_tags(struct plist *plist)
-{
-  int i;
-  bool hide_extn;
-
-  hide_extn = options_get_bool("HideFileExtension");
-
-  for (i = 0; i < static_cast<int>(plist->items.size()); i++)
-  {
-    if (plist_deleted(plist, i))
-    {
-      continue;
-    }
-
-    if (plist->items[i].title_tags.empty() && plist->items[i].title_file.empty())
-    {
-      make_file_title(plist, i, hide_extn);
-    }
   }
 }
 
@@ -760,7 +702,7 @@ int compare_names(const std::string &a, const std::string &b)
 }
 
 /* Order two paths folder by folder, so that a folder's files stay together. */
-int compare_paths(const std::string &a, const std::string &b)
+int compare_paths(std::string_view a, std::string_view b)
 {
   size_t name = 0; /* start of the first name that differs */
 
@@ -772,8 +714,8 @@ int compare_paths(const std::string &a, const std::string &b)
     }
   }
 
-  int rc = compare_names(a.substr(name, a.find('/', name) - name),
-                         b.substr(name, b.find('/', name) - name));
+  int rc = compare_names(std::string(a.substr(name, a.find('/', name) - name)),
+                         std::string(b.substr(name, b.find('/', name) - name)));
 
   /* One path can be the beginning of the other. */
   return rc != 0 ? rc : a.compare(b);

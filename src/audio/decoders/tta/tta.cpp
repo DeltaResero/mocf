@@ -27,6 +27,7 @@
 
 #include "core/common.h"
 #include "core/log.h"
+#include "audio/ape_tags.h"
 #include "audio/decoder.h"
 #include "io/io.h"
 #include "audio/audio.h"
@@ -853,12 +854,11 @@ static int tta_decode(void *prv_data, char *buf, int buf_len,
   }
 }
 
-/* TTA carries no metadata of its own; any tags are ID3v2/APE wrappers
- * around the stream, which mocf reads elsewhere. Only the duration is
- * available here, straight out of the header. */
+/* The header has the duration.  Tags, if any, are at the end of the file. */
 static void tta_info(const char *file_name, struct file_tags *info,
                      const int tags_sel)
 {
+  if (tags_sel & TAGS_COMMENTS) read_ape_tags(file_name, info);
   if (!(tags_sel & TAGS_TIME)) return;
 
   auto data = std::make_unique<struct tta_data>();

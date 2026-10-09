@@ -40,10 +40,10 @@ This project uses the **CMake** build system.
 * A C99 compatible C compiler
 * A C++26 compatible C++ compiler (such as GCC 14 or later)
 * POSIX.1-2001 compatible system
-* **Required Libraries:** libpopt, ncurses, pthreads
+* **Required Libraries:** libpopt, ncurses, pthreads, zlib
 * **Optional Libraries:** PulseAudio, ALSA, JACK, OSS, SNDIO,
-    libsamplerate, libmagic, BerkeleyDB, ffmpeg/libav.
-* **Decoder Libraries:** libmad, libmpg123, libfaad2, libvorbis, opusfile,
+    libsamplerate, libmagic, ffmpeg/libav.
+* **Decoder Libraries:** libmad, libfaad2, libvorbis, opusfile,
     libflac, libmpcdec, libwavpack, libsndfile, libxmp, libspeex,
     libsidplayfp (>= 3.0, for the lightweight SIDLite builder).
 
@@ -66,7 +66,6 @@ You can configure the build by passing `-DOPTION=ON/OFF` to cmake.
 | Option              | Description                  | Default                  |
 |---------------------|------------------------------|--------------------------|
 | `ENABLE_DEBUG`      | Enable debugging code        | `OFF`                    |
-| `ENABLE_CACHE`      | Enable tags caching code (requires BerkeleyDB) | `ON`   |
 | `ENABLE_INTERNAL_FLOAT` | Use float for internal processing | `ON`            |
 | `ENABLE_SAMPLERATE` | Enable libsamplerate         | `ON`                     |
 | `ENABLE_MAGIC`      | Enable MIME magic support    | `ON`                     |
@@ -87,7 +86,6 @@ You can configure the build by passing `-DOPTION=ON/OFF` to cmake.
 |---------------------|------------------------------|--------------------------|
 | `WITH_FFMPEG`       | Enable ffmpeg/libav support  | `OFF`                    |
 | `WITH_MP3`          | Enable MP3 support (libmad)  | `ON`                     |
-| `WITH_MPG123`       | Enable MPG123 support        | `ON`                     |
 | `WITH_AAC`          | Enable AAC support           | `ON`                     |
 | `WITH_VORBIS`       | Enable Ogg Vorbis support    | `ON`                     |
 | `WITH_OPUS`         | Enable Opus support          | `ON`                     |

@@ -44,7 +44,6 @@ set(CMAKE_REQUIRED_DEFINITIONS "-D_GNU_SOURCE")
 
 # Options
 option(ENABLE_DEBUG "Enable debugging code" OFF)
-option(ENABLE_CACHE "Enable tags caching code" ON)
 option(ENABLE_INTERNAL_FLOAT "Enable internal float processing" ON)
 option(ENABLE_SAMPLERATE "Enable libsamplerate" ON)
 option(ENABLE_MAGIC "Enable MIME magic support" ON)
@@ -73,7 +72,6 @@ option(WITH_JACK "Enable JACK support" OFF)
 
 # Decoder options
 option(WITH_MP3 "Enable MP3 support (libmad)" ON)
-option(WITH_MPG123 "Enable MPG123 support" ON)
 option(WITH_AAC "Enable AAC support" ON)
 option(WITH_VORBIS "Enable Ogg Vorbis support" ON)
 option(WITH_OPUS "Enable Opus support" ON)
@@ -123,9 +121,11 @@ endif()
 # Required Packages
 find_package(Threads REQUIRED)
 find_package(Curses REQUIRED)
+# Forms are not used, so don't load the library for them.
+list(FILTER CURSES_LIBRARIES EXCLUDE REGEX "form")
 find_package(Iconv REQUIRED)
 find_package(PkgConfig REQUIRED)
-find_package(ZLIB)
+find_package(ZLIB REQUIRED)
 
 # Iconv Check
 if(Iconv_FOUND)
@@ -182,17 +182,6 @@ else()
 endif()
 
 # Optional Features
-if(ENABLE_CACHE)
-  # Berkeley DB
-  find_path(BDB_INCLUDE_DIR db.h)
-  find_library(BDB_LIBRARY NAMES db)
-  if(BDB_INCLUDE_DIR AND BDB_LIBRARY)
-    include_directories(${BDB_INCLUDE_DIR})
-    list(APPEND EXTRA_LIBS ${BDB_LIBRARY})
-    set(HAVE_DB_H 1)
-  endif()
-endif()
-
 if(ENABLE_INTERNAL_FLOAT)
   set(INTERNAL_FLOAT 1)
 endif()
@@ -339,6 +328,7 @@ set(MOCF_SOURCES
     src/library/playlist.cpp
     src/utils/fifo_buf.cpp
     src/audio/outputs/out_buf.cpp
+    src/audio/ape_tags.cpp
     src/audio/audio.cpp
     src/audio/decoder.cpp
     src/ui/curses/interface.cpp
@@ -384,6 +374,7 @@ target_link_libraries(
           ${CURSES_LIBRARIES}
           ${POPT_LIBRARIES}
           Iconv::Iconv
+          ZLIB::ZLIB
           m
           ${DECODER_LIBS}
           ${EXTRA_LIBS})
@@ -424,7 +415,6 @@ message(STATUS "  Version: ${PROJECT_VERSION}")
 message(STATUS "  Install prefix: ${CMAKE_INSTALL_PREFIX}")
 message(STATUS "  Sound drivers: ${SOUND_DRIVERS}")
 message(STATUS "  Debug: ${ENABLE_DEBUG}")
-message(STATUS "  Cache: ${ENABLE_CACHE}")
 message(STATUS "  Resampling: ${STATUS_SAMPLERATE}")
 message(STATUS "  MIME magic: ${STATUS_MAGIC}")
 message(STATUS "")
