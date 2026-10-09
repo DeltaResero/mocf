@@ -21,14 +21,8 @@ Known Bugs:
     between ID3_FIELD_TYPE_LATIN1 and ID3_FIELD_TYPE_STRING.
   - Some national characters in file and directory names don't get displayed
     correctly.
-* Program crashes:
-  - Using DB_THREAD in combination with DB_CREATE and DB_PRIVATE seems to
-    cause a segfault on OpenWRT.  The circumvention is to build mocf on
-    OpenWRT with '-DENABLE_CACHE=OFF' or set the mocf configuration
-    option 'TagsCacheSize' to zero.
 * Valgrind-detected memory problems:
   - libasound: memory leaks
-  - libdb: uninitialised parameter storage
   - libffmpeg: uninitialised storage in conditions and reads
   - libgme: uninitialised storage in conditions and reads
   - libmagic: uninitialised storage in reads

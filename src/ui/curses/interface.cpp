@@ -252,10 +252,10 @@ private:
         engine_event_queue_wait_flush(g_engine_eq, events);
     }
 
-    int send_tags_request(const char *file, const int tags_sel) {
-        if (file_type(file) == F_SOUND) {
+    int send_tags_request(const SharedString &file, const int tags_sel) {
+        if (file_type(file.c_str()) == F_SOUND) {
             engine_request_file_tags(file, tags_sel);
-            debug("Asking for tags for %s", file);
+            debug("Asking for tags for %s", file.c_str());
             return 1;
         }
         return 0;
@@ -340,8 +340,7 @@ private:
         if (tags_sel != 0) {
             for (int i = 0; i < static_cast<int>(p->items.size()); i++) {
                 if (!plist_deleted(p, i) && lacks_tags(p->items[i], tags_sel)) {
-                    std::string file = plist_get_file(p, i);
-                    req += send_tags_request(file.c_str(), tags_sel);
+                    req += send_tags_request(p->items[i].file, tags_sel);
                 }
             }
         }
@@ -423,7 +422,7 @@ private:
             }
             iface_set_total_time(-1);
             iface_set_played_file(file.c_str());
-            send_tags_request(file.c_str(), TAGS_COMMENTS | TAGS_TIME);
+            send_tags_request(file, TAGS_COMMENTS | TAGS_TIME);
             curr_file.file = file;
 
             if (file.find('/') == std::string::npos) {
@@ -547,7 +546,7 @@ private:
             case EV_AUDIO_START: break;
             case EV_AUDIO_STOP: break;
             case EV_TAGS:
-                if (!curr_file.file.empty()) send_tags_request(curr_file.file.c_str(), TAGS_COMMENTS);
+                if (!curr_file.file.empty()) send_tags_request(curr_file.file, TAGS_COMMENTS);
                 break;
             default:
                 interface_fatal("Unknown event: 0x%02x!", event);

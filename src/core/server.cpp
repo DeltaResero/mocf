@@ -399,8 +399,9 @@ void server_init(struct engine_event_queue *eq)
   log_pthread_stack_size();
 
   audio_initialize();
-  tags_cache.reset(tags_cache_new(options_get_int("TagsCacheSize")));
-  tags_cache_load(tags_cache.get(), create_file_name("cache").c_str());
+  tags_cache.reset(tags_cache_new(create_file_name("cache").c_str(),
+                                  options_get_bool("TagsCache") &&
+                                      options_get_int("TagsCacheSize") != 0));
 
   server_tid = pthread_self();
   xsignal(SIGTERM, sig_exit);
@@ -479,16 +480,16 @@ void tags_change(void)   { add_event_all(EV_TAGS, nullptr); }
 
 void status_msg(const char *msg) { add_event_all(EV_STATUS_MSG, msg); }
 
-void tags_response(const char *file, const struct file_tags *tags)
+void tags_response(const SharedString &file,
+                   std::unique_ptr<struct file_tags> tags)
 {
-  assert(file != nullptr);
   assert(tags != nullptr);
 
   if (!g_eq) return;
 
   auto data = std::make_unique<tag_ev_response>();
   data->file = file;
-  data->tags = std::make_unique<file_tags>(*tags);
+  data->tags = std::move(tags);
   eq_push(g_eq, EV_FILE_TAGS, data.release());
 }
 
@@ -552,14 +553,9 @@ void engine_set_option(const char *name, bool val)
  * Tags requests
  * ----------------------------------------------------------------------- */
 
-void engine_request_file_tags(const char *file, int tags_sel)
+void engine_request_file_tags(const SharedString &file, int tags_sel)
 {
   tags_cache_add_request(tags_cache.get(), file, tags_sel);
-}
-
-void engine_abort_tags_requests(const char *file)
-{
-  tags_cache_clear_up_to(tags_cache.get(), file);
 }
 
 /* -----------------------------------------------------------------------
@@ -615,8 +611,7 @@ void engine_jump_to(int sec)
       return;
     }
 
-    std::unique_ptr<struct file_tags> tags(
-        tags_cache_get_immediate(tags_cache.get(), file.c_str(), TAGS_TIME));
+    const auto tags = tags_read_now(file.c_str(), TAGS_TIME);
     if (!tags || !(tags->filled & TAGS_TIME))
     {
       return;

@@ -514,7 +514,9 @@ void options_init()
   add_list("MaskOutputFormats", "", check_true);
   add_int("MixerBarWidth", 30, check_range, {10, INT_MAX});
   add_bool("UseRealtimePriority", false);
-  add_int("TagsCacheSize", 256, check_range, {0, INT_MAX});
+  add_bool("TagsCache", true);
+  /* Replaced by TagsCache, 0 in an old config file still turns it off. */
+  add_int("TagsCacheSize", 1, check_range, {0, INT_MAX});
   add_bool("PlaylistNumbering", true);
 
   add_list("Layout1", "directory(0,0,50%,100%):playlist(50%,0,FILL,100%)", check_function);

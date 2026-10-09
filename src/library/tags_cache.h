@@ -13,11 +13,13 @@
 
 #include <memory>
 
+#include "utils/shared_string.h"
+
   struct file_tags;
   struct tags_cache;
 
   /* Administrative functions: */
-  struct tags_cache *tags_cache_new(size_t max_size);
+  struct tags_cache *tags_cache_new(const char *cache_dir, bool enabled);
   void tags_cache_free(struct tags_cache *c);
 
   /* Deleter for owning a struct tags_cache via std::unique_ptr. */
@@ -27,16 +29,12 @@
   };
   using unique_tags_cache = std::unique_ptr<struct tags_cache, tags_cache_deleter>;
 
-  /* Request queue manipulation functions: */
-  void tags_cache_clear_queue(struct tags_cache *c);
-  void tags_cache_clear_up_to(struct tags_cache *c, const char *file);
-
-  /* Cache DB manipulation functions: */
-  void tags_cache_load(struct tags_cache *c, const char *cache_dir);
-  void tags_cache_add_request(struct tags_cache *c, const char *file,
+  /* Answered with tags_response(), not always in the order of requests. */
+  void tags_cache_add_request(struct tags_cache *c, const SharedString &file,
                               int tags_sel);
-  struct file_tags *tags_cache_get_immediate(struct tags_cache *c,
-                                             const char *file, int tags_sel);
+
+  std::unique_ptr<struct file_tags> tags_read_now(const char *file,
+                                                  int tags_sel);
 
 
 #endif

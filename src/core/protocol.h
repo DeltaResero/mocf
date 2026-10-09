@@ -38,7 +38,7 @@
   /* Used as data field in the event queue for EV_FILE_TAGS. */
   struct tag_ev_response
   {
-    std::string file;
+    SharedString file;
     std::unique_ptr<struct file_tags> tags;
   };
 
