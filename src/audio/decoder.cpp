@@ -776,8 +776,7 @@ std::optional<int> parse_year(std::string_view value)
     const auto res =
         std::from_chars(value.data() + start, value.data() + i, year);
 
-    /* Year zero means the tag was never set, which is also how TagLib
-     * reports a missing year. */
+    /* Year zero means the tag was never set. */
     if (res.ec == std::errc() && year != 0)
     {
       return year;

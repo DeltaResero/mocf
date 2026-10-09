@@ -254,37 +254,12 @@ if(WITH_MUSEPACK)
   check_include_file(mpc/mpcdec.h HAVE_MPC_MPCDEC_H)
 
   if(HAVE_MPC_MPCDEC_H)
-    find_program(TAGLIB_CONFIG taglib-config)
-    if(TAGLIB_CONFIG)
-      execute_process(
-        COMMAND ${TAGLIB_CONFIG} --version
-        OUTPUT_VARIABLE TAGLIB_VERSION
-        OUTPUT_STRIP_TRAILING_WHITESPACE)
-      execute_process(
-        COMMAND ${TAGLIB_CONFIG} --cflags
-        OUTPUT_VARIABLE TAGLIB_CFLAGS
-        OUTPUT_STRIP_TRAILING_WHITESPACE)
-
-      if(TAGLIB_VERSION VERSION_GREATER_EQUAL "1.3.1")
-        set(CMAKE_REQUIRED_FLAGS "${TAGLIB_CFLAGS}")
-        check_include_file(tag_c.h HAVE_TAG_C_H)
-        unset(CMAKE_REQUIRED_FLAGS)
-
-        if(HAVE_TAG_C_H)
-          string(REPLACE "-I" ";" TAGLIB_INC_LIST "${TAGLIB_CFLAGS}")
-
-          add_decoder_plugin(
-            musepack
-            SOURCES
-            musepack/musepack.cpp
-            LIBRARIES
-            mpcdec
-            tag_c
-            INCLUDE_DIRS
-            ${TAGLIB_INC_LIST})
-        endif()
-      endif()
-    endif()
+    add_decoder_plugin(
+      musepack
+      SOURCES
+      musepack/musepack.cpp
+      LIBRARIES
+      mpcdec)
   endif()
 endif()
 

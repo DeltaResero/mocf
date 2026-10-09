@@ -327,6 +327,7 @@ set(MOCF_SOURCES
     src/library/playlist.cpp
     src/utils/fifo_buf.cpp
     src/audio/outputs/out_buf.cpp
+    src/audio/ape_tags.cpp
     src/audio/audio.cpp
     src/audio/decoder.cpp
     src/ui/curses/interface.cpp
