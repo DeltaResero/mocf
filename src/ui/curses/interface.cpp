@@ -1568,11 +1568,15 @@ private:
     }
 
     void dequeue_events() {
+        if (events.empty()) return;
+
+        iface_hold_updates(true);
         while (!events.empty()) {
             Event e = std::move(events.front());
             events.pop();
             server_event(e.type, e.data.release());
         }
+        iface_hold_updates(false);
     }
 
     void handle_interrupt() {
