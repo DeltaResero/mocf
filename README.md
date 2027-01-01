@@ -85,7 +85,7 @@ You can configure the build by passing `-DOPTION=ON/OFF` to cmake.
 | Option              | Description                  | Default                  |
 |---------------------|------------------------------|--------------------------|
 | `WITH_FFMPEG`       | Enable ffmpeg/libav support  | `OFF`                    |
-| `WITH_MP3`          | Enable MP3 support (libmad)  | `ON`                     |
+| `WITH_MP3`          | Enable MP3 support           | `ON`                     |
 | `WITH_AAC`          | Enable AAC support           | `ON`                     |
 | `WITH_VORBIS`       | Enable Ogg Vorbis support    | `ON`                     |
 | `WITH_OPUS`         | Enable Opus support          | `ON`                     |
