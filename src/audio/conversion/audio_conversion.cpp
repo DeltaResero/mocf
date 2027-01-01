@@ -161,18 +161,19 @@ static void float_to_s24_3(const float *in, char *out, const size_t samples)
 static void s24_3_to_float(const char *in, float *out, const size_t samples)
 {
   size_t i;
-  const int8_t *in_8 = reinterpret_cast<const int8_t *>(in);
+  const uint8_t *in_8 = reinterpret_cast<const uint8_t *>(in);
 
   assert(in != nullptr);
   assert(out != nullptr);
 
+  /* Only the highest byte carries the sign. */
   for (i = 0; i < samples; i++)
   {
 #ifdef WORDS_BIGENDIAN
-    out[i] = (*(in_8 + 2) + (*(in_8 + 1) << 8) + (*(in_8) << 16)) /
+    out[i] = (*(in_8 + 2) + (*(in_8 + 1) << 8) + (static_cast<int8_t>(*(in_8)) * 65536)) /
              (static_cast<float>(S24_MAX) + 1.0);
 #else
-    out[i] = (*(in_8) + (*(in_8 + 1) << 8) + (*(in_8 + 2) << 16)) /
+    out[i] = (*(in_8) + (*(in_8 + 1) << 8) + (static_cast<int8_t>(*(in_8 + 2)) * 65536)) /
              (static_cast<float>(S24_MAX) + 1.0);
 #endif
     in_8 += 3;
