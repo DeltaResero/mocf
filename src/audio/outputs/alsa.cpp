@@ -25,6 +25,7 @@
 #include <unistd.h>
 #include <vector>
 #include <algorithm>
+#include <climits>
 #include <alsa/asoundlib.h>
 #define exp10(x) (exp((x) * log(10)))
 
@@ -360,7 +361,8 @@ int AlsaOutput::fill_capabilities(struct output_driver_caps *caps)
       error_errno("Can't get the maximum sample rate", rc);
       break;
     }
-    caps->max_rate = val;
+    /* A device without an upper limit reports more than an int can hold. */
+    caps->max_rate = std::min<unsigned int>(val, INT_MAX);
 
     rc = snd_pcm_format_mask_malloc(&format_mask);
     if (rc < 0)
