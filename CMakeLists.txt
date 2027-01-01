@@ -48,6 +48,17 @@ option(ENABLE_INTERNAL_FLOAT "Enable internal float processing" ON)
 option(ENABLE_SAMPLERATE "Enable libsamplerate" ON)
 option(ENABLE_MAGIC "Enable MIME magic support" ON)
 
+# CMake does not optimise unless told to, so default to Release.
+# The debugging code needs the Debug type, as the others set NDEBUG.
+get_property(IS_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT CMAKE_BUILD_TYPE AND NOT IS_MULTI_CONFIG)
+  if(ENABLE_DEBUG)
+    set(CMAKE_BUILD_TYPE Debug)
+  else()
+    set(CMAKE_BUILD_TYPE Release)
+  endif()
+endif()
+
 # OS-specific defaults for native audio backends
 set(DEFAULT_ALSA OFF)
 set(DEFAULT_OSS OFF)
@@ -414,6 +425,7 @@ message(STATUS "Configuration Summary (mocf):")
 message(STATUS "  Version: ${PROJECT_VERSION}")
 message(STATUS "  Install prefix: ${CMAKE_INSTALL_PREFIX}")
 message(STATUS "  Sound drivers: ${SOUND_DRIVERS}")
+message(STATUS "  Build type: ${CMAKE_BUILD_TYPE}")
 message(STATUS "  Debug: ${ENABLE_DEBUG}")
 message(STATUS "  Resampling: ${STATUS_SAMPLERATE}")
 message(STATUS "  MIME magic: ${STATUS_MAGIC}")

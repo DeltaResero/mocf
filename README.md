@@ -61,6 +61,18 @@ sudo make install
 
 You can configure the build by passing `-DOPTION=ON/OFF` to cmake.
 
+#### Build Types
+
+These are CMake's standard build types. Choose one with
+`-DCMAKE_BUILD_TYPE=TYPE`, for example `cmake -DCMAKE_BUILD_TYPE=MinSizeRel ..`
+
+| Type                | Description                                             |
+|---------------------|---------------------------------------------------------|
+| `Release`           | Fastest (default)                                       |
+| `MinSizeRel`        | Smallest program, can be a little slower                |
+| `RelWithDebInfo`    | Like `Release`, with debug symbols                      |
+| `Debug`             | Slow, for debugging (default when `ENABLE_DEBUG` is on) |
+
 #### General Options
 
 | Option              | Description                  | Default                  |
