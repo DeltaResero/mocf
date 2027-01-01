@@ -73,7 +73,7 @@ private:
     snd_pcm_uframes_t buffer_frames = 0;
     snd_pcm_uframes_t chunk_frames = 0;
     int chunk_bytes = -1;
-    char alsa_buf[512 * 1024] = {0};
+    std::vector<char> alsa_buf; /* two chunks, sized when opened */
     int alsa_buf_fill = 0;
     int bytes_per_frame = 0;
     int bytes_per_sample = 0;
@@ -911,6 +911,7 @@ int AlsaOutput::open(struct sound_params *sound_params)
   logit("ALSA device opened");
 
   params.channels = sound_params->channels;
+  alsa_buf.resize(chunk_bytes * 2);
   alsa_buf_fill = 0;
   result = 1;
 
@@ -932,7 +933,7 @@ int AlsaOutput::play_buf_chunks()
   {
     int rc;
 
-    rc = snd_pcm_writei(handle, alsa_buf + written, chunk_frames);
+    rc = snd_pcm_writei(handle, alsa_buf.data() + written, chunk_frames);
 
     if (rc == 0)
     {
@@ -976,7 +977,7 @@ int AlsaOutput::play_buf_chunks()
   }
 
   debug("%d bytes remain in alsa_buf", alsa_buf_fill);
-  memmove(alsa_buf, alsa_buf + written, alsa_buf_fill);
+  memmove(alsa_buf.data(), alsa_buf.data() + written, alsa_buf_fill);
 
   return written;
 }
@@ -995,7 +996,7 @@ void AlsaOutput::close()
     assert(alsa_buf_fill < chunk_bytes);
 
     samples_required = (chunk_bytes - alsa_buf_fill) / bytes_per_sample;
-    snd_pcm_format_set_silence(params.format, alsa_buf + alsa_buf_fill,
+    snd_pcm_format_set_silence(params.format, alsa_buf.data() + alsa_buf_fill,
                                samples_required);
 
     alsa_buf_fill = chunk_bytes;
@@ -1036,10 +1037,10 @@ int AlsaOutput::play(const char *buff, const size_t size)
   {
     int to_copy;
 
-    to_copy = std::min(to_write, static_cast<int>(ssizeof(alsa_buf) - alsa_buf_fill));
-    if (to_copy > 0 && alsa_buf_fill >= 0 && static_cast<size_t>(alsa_buf_fill + to_copy) <= sizeof(alsa_buf))
+    to_copy = std::min(to_write, static_cast<int>(alsa_buf.size()) - alsa_buf_fill);
+    if (to_copy > 0)
     {
-      memcpy(alsa_buf + alsa_buf_fill, buff + buf_pos, to_copy);
+      memcpy(alsa_buf.data() + alsa_buf_fill, buff + buf_pos, to_copy);
       to_write -= to_copy;
       buf_pos += to_copy;
       alsa_buf_fill += to_copy;
