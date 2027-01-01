@@ -24,7 +24,6 @@
 
 #define FILES_LIST_INIT_SIZE 64
 
-  void files_init();
   void files_cleanup();
   int read_directory(const char *directory, std::vector<std::string> &dirs,
                      std::vector<std::string> &playlists, struct plist *plist);

@@ -52,13 +52,10 @@
 static magic_t cookie = nullptr;
 static std::optional<std::string> cached_file;
 static std::string cached_result;
-#endif
 
-void files_init()
+/* Load the magic database, which is big and rarely needed. */
+static void load_magic()
 {
-#ifdef HAVE_LIBMAGIC
-  assert(cookie == nullptr);
-
   cookie = magic_open(MAGIC_SYMLINK | MAGIC_MIME | MAGIC_ERROR |
                       MAGIC_NO_CHECK_COMPRESS | MAGIC_NO_CHECK_ELF |
                       MAGIC_NO_CHECK_TAR | MAGIC_NO_CHECK_TOKENS |
@@ -73,8 +70,8 @@ void files_init()
     magic_close(cookie);
     cookie = nullptr;
   }
-#endif
 }
+#endif
 
 void files_cleanup()
 {
@@ -137,10 +134,17 @@ std::string file_mime_type(const char *file ASSERT_ONLY)
 
 #ifdef HAVE_LIBMAGIC
   static std::mutex magic_mtx;
+  static bool load_tried = false;
+  std::lock_guard<std::mutex> lock(magic_mtx);
+
+  if (!load_tried)
+  {
+    load_tried = true;
+    load_magic();
+  }
 
   if (cookie != nullptr)
   {
-    std::lock_guard<std::mutex> lock(magic_mtx);
     if (cached_file && *cached_file == file)
     {
       result = cached_result;

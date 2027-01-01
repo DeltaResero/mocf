@@ -1099,8 +1099,6 @@ int main(int argc, const char *argv[])
   }
 #endif
 
-  files_init();
-
   if (get_home() == nullptr)
   {
     fatal("Could not determine user's home directory!");
