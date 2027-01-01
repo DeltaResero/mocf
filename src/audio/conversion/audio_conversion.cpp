@@ -161,18 +161,19 @@ static void float_to_s24_3(const float *in, char *out, const size_t samples)
 static void s24_3_to_float(const char *in, float *out, const size_t samples)
 {
   size_t i;
-  const int8_t *in_8 = reinterpret_cast<const int8_t *>(in);
+  const uint8_t *in_8 = reinterpret_cast<const uint8_t *>(in);
 
   assert(in != nullptr);
   assert(out != nullptr);
 
+  /* Only the highest byte carries the sign. */
   for (i = 0; i < samples; i++)
   {
 #ifdef WORDS_BIGENDIAN
-    out[i] = (*(in_8 + 2) + (*(in_8 + 1) << 8) + (*(in_8) << 16)) /
+    out[i] = (*(in_8 + 2) + (*(in_8 + 1) << 8) + (static_cast<int8_t>(*(in_8)) * 65536)) /
              (static_cast<float>(S24_MAX) + 1.0);
 #else
-    out[i] = (*(in_8) + (*(in_8 + 1) << 8) + (*(in_8 + 2) << 16)) /
+    out[i] = (*(in_8) + (*(in_8 + 1) << 8) + (static_cast<int8_t>(*(in_8 + 2)) * 65536)) /
              (static_cast<float>(S24_MAX) + 1.0);
 #endif
     in_8 += 3;
@@ -486,7 +487,10 @@ AudioConversion::AudioConversion(const sound_params& from, const sound_params& t
       fatal("Bad ResampleMethod option: %s", method);
     }
 
-    src_state = src_new(resample_type, from_params.channels, &err);
+    /* 5.1 is mixed down before it gets to the resampler. */
+    const int channels =
+        from_params.channels == 6 ? to_params.channels : from_params.channels;
+    src_state = src_new(resample_type, channels, &err);
     if (!src_state)
     {
       error("Can't resample from %dHz to %dHz: %s", from_params.rate, to_params.rate,
@@ -590,103 +594,35 @@ static std::vector<char> mono_to_stereo(const char *mono, const size_t size,
   return stereo;
 }
 
-/* DPL downmix: 5.1 -> stereo */
-static std::vector<char> ch6_to_stereo(const char *ch6, const size_t size,
-                           const long format)
+/* DPL downmix: 5.1 -> stereo, in place. Return the new number of samples. */
+static size_t ch6_to_stereo(float *buf, const size_t samples)
 {
+  static constexpr float matrix[2][6] = {
+      {1.0f, 0.0f, 0.707f, 0.707f, -0.8165f, -0.5774f},
+      {0.0f, 1.0f, 0.707f, 0.707f, 0.5774f, 0.8165f}};
+  static constexpr float normalization = 0.2626f;
+
   debug("Downmixing from 5.1 to 2.0");
-  int Bps = sfmt_Bps(format);
-  size_t i;
-  int j, k;
-  std::vector<char> stereo(size / 3);
 
-  float a[2][6]; // downmix matrix
-  a[0][0] = 1.0;
-  a[0][2] = 0.707;
-  a[0][1] = 0;
-  a[0][4] = -0.8165;
-  a[0][5] = -0.5774;
-  a[0][3] = 0.707;
-  a[1][0] = 0;
-  a[1][2] = 0.707;
-  a[1][1] = 1.0;
-  a[1][4] = 0.5774;
-  a[1][5] = 0.8165;
-  a[1][3] = 0.707;
-  const float normalization = 0.2626;
+  const size_t frames = samples / 6;
 
-  if (format & SFMT_S16)
+  for (size_t i = 0; i < frames; i++)
   {
-    debug("Downmixing from 5.1 to 2.0: S16");
+    const float *in = buf + i * 6;
+    float left = 0.0f;
+    float right = 0.0f;
 
-    int16_t sample_in[6];
-    int16_t sample_out[2];
-
-    for (i = 0; i < size; i += 6 * Bps)
+    for (int ch = 0; ch < 6; ch++)
     {
-      memcpy(&sample_in, ch6 + i, Bps * 6);
-      sample_out[0] = 0;
-      sample_out[1] = 0;
-      for (j = 0; j < 2; j++)
-      {
-        for (k = 0; k < 6; k++)
-        {
-          sample_out[j] += a[j][k] * sample_in[k] * normalization;
-        }
-      }
-      memcpy(stereo.data() + (i / 3), sample_out, 2 * Bps);
+      left += matrix[0][ch] * in[ch];
+      right += matrix[1][ch] * in[ch];
     }
-  }
-  else if (format & SFMT_FLOAT)
-  {
-    debug("Downmixing from 5.1 to 2.0: FLOAT");
 
-    float sample_in[6];
-    float sample_out[2];
-
-    for (i = 0; i < size; i += 6 * Bps)
-    {
-      memcpy(&sample_in, ch6 + i, Bps * 6);
-      sample_out[0] = 0;
-      sample_out[1] = 0;
-      for (j = 0; j < 2; j++)
-      {
-        for (k = 0; k < 6; k++)
-        {
-          sample_out[j] += (a[j][k] * sample_in[k] * normalization);
-        }
-      }
-      memcpy(stereo.data() + (i / 3), sample_out, 2 * Bps);
-    }
+    buf[i * 2] = left * normalization;
+    buf[i * 2 + 1] = right * normalization;
   }
-  else if (format & SFMT_S32)
-  {
-    debug("Downmixing from 5.1 to 2.0: S32");
 
-    int32_t sample_in[6];
-    int32_t sample_out[2];
-
-    for (i = 0; i < size; i += 6 * Bps)
-    {
-      memcpy(&sample_in, ch6 + i, Bps * 6);
-      sample_out[0] = 0;
-      sample_out[1] = 0;
-      for (j = 0; j < 2; j++)
-      {
-        for (k = 0; k < 6; k++)
-        {
-          sample_out[j] += (a[j][k] * sample_in[k] * normalization);
-        }
-      }
-      memcpy(stereo.data() + (i / 3), sample_out, 2 * Bps);
-    }
-  }
-  else
-  {
-    error("Can't downsample that sample format yet.");
-    abort();
-  }
-  return stereo;
+  return frames * 2;
 }
 
 static std::vector<char> s32_to_s24_3(const int32_t *in, const size_t samples)
@@ -794,10 +730,11 @@ static std::vector<char> u24_to_u16(const uint32_t *in, const size_t samples)
  *
  * Conversion workflow:
  *   1. Change endianness
- *   2. Change sample format (to float or target SFMT if no resampling needed)
- *   3. Resample
- *   4. Change sample format to destination SFMT
- *   5. Up/downmix channels
+ *   2. Downmix 5.1 to stereo
+ *   3. Change sample format (to float or target SFMT if no resampling needed)
+ *   4. Resample
+ *   5. Change sample format to destination SFMT
+ *   6. Upmix mono to stereo
  */
 std::vector<char> AudioConversion::process(const char *buf, const size_t size)
 {
@@ -808,6 +745,23 @@ std::vector<char> AudioConversion::process(const char *buf, const size_t size)
   {
     swap_endian(curr_sound.data(), curr_sound.size(), curr_sfmt);
     curr_sfmt = sfmt_set_endian(curr_sfmt, SFMT_NE);
+  }
+
+  /* Mix down as float, so every sample format works and the steps below
+   * only see two channels. */
+  int channels = from_params.channels;
+  if (channels == 6 && to_params.channels == 2)
+  {
+    if ((curr_sfmt & SFMT_MASK_FORMAT) != SFMT_FLOAT)
+    {
+      fixed_to_float(curr_sound.data(), curr_sound.size(), curr_sfmt, float_buf);
+      curr_sound.assign(reinterpret_cast<char*>(float_buf.data()), reinterpret_cast<char*>(float_buf.data() + float_buf.size()));
+      curr_sfmt = sfmt_set_fmt(curr_sfmt, SFMT_FLOAT);
+    }
+
+    curr_sound.resize(ch6_to_stereo(reinterpret_cast<float *>(curr_sound.data()),
+                                    curr_sound.size() / sizeof(float)) * sizeof(float));
+    channels = 2;
   }
 
   /* Special case (optimization): 32bit -> 24bit_3 */
@@ -903,7 +857,7 @@ std::vector<char> AudioConversion::process(const char *buf, const size_t size)
   {
     auto resampled = resample_sound(reinterpret_cast<float *>(curr_sound.data()),
                                     curr_sound.size() / sizeof(float),
-                                    from_params.channels);
+                                    channels);
     curr_sound.assign(reinterpret_cast<char*>(resampled.data()), reinterpret_cast<char*>(resampled.data() + resampled.size()));
   }
 #endif
@@ -925,11 +879,6 @@ std::vector<char> AudioConversion::process(const char *buf, const size_t size)
   if (from_params.channels == 1 && to_params.channels == 2)
   {
     curr_sound = mono_to_stereo(curr_sound.data(), curr_sound.size(), curr_sfmt);
-  }
-
-  if (from_params.channels == 6 && to_params.channels == 2)
-  {
-    curr_sound = ch6_to_stereo(curr_sound.data(), curr_sound.size(), from_params.fmt);
   }
 
   if ((curr_sfmt & SFMT_MASK_ENDIANNESS) !=

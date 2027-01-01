@@ -767,9 +767,11 @@ static void equ_process_buffer(T *buf, size_t samples, float min_val, float max_
 
   debug("equalizing");
 
+  /* The inaudible offset keeps the filters from fading into denormal
+   * numbers during silence, which are very slow on many processors. */
   for (i = 0; i < samples; i++)
   {
-    tmp[i] = preampf * static_cast<float>(buf[i]);
+    tmp[i] = preampf * static_cast<float>(buf[i]) + 1e-18f;
   }
 
   apply_biquads(tmp, tmp, equ_channels, samples, set->b.data(),
