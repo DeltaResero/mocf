@@ -31,6 +31,9 @@
 #include <cerrno>
 #include <string>
 #include <mutex>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include "core/common.h"
 #include "core/server.h"
 #include "ui/curses/interface.h"
@@ -361,6 +364,14 @@ const char *get_home()
 
 void common_cleanup()
 {
+}
+
+/* glibc holds on to freed memory, so hand it back to the system. */
+void release_free_memory()
+{
+#if defined(__GLIBC__)
+  malloc_trim(0);
+#endif
 }
 
 // EOF

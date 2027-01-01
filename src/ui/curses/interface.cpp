@@ -24,9 +24,6 @@
 #include <csignal>
 #include <dirent.h>
 #include <locale.h>
-#if defined(__GLIBC__)
-#include <malloc.h>
-#endif
 #include <sys/select.h>
 #include <unistd.h>
 #include <algorithm>
@@ -69,13 +66,6 @@ static std::atomic<bool> wants_interrupt_flag{false};
 #ifdef SIGWINCH
 static std::atomic<bool> want_resize_flag{false};
 #endif
-
-/* glibc keeps the memory of a freed list, so hand it back to the system. */
-static void release_free_memory() {
-#if defined(__GLIBC__)
-  malloc_trim(0);
-#endif
-}
 
 static void sig_quit(int sig LOGIT_ONLY) {
   log_signal(sig);

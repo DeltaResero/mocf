@@ -478,6 +478,7 @@ static void play_thread_func()
       }
 
       player(file.c_str(), next_file.empty() ? nullptr : next_file.c_str(), out_buf.get());
+      release_free_memory();
 
       set_info_rate(0);
       set_info_bitrate(0);
